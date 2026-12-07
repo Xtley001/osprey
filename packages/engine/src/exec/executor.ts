@@ -271,3 +271,82 @@ export async function rotate(
   const enter = await enterPosition(ex, { coin: p.to, sz: p.sz, hedge: p.hedge }, opts);
   return enter.status === 'entered' ? { status: 'rotated', enter } : { status: 'enterFailed', enter };
 }
+
+// ── Hedge integrity ───────────────────────────────────────────────────────────
+
+export interface LegState { perpSz: number; spotSz: number }
+
+/**
+ * Make the perp short and our spot hedge equal in COIN QUANTITY (which is
+ * delta-neutral at any price; price drift never needs rebalancing). Only ever
+ * REDUCES the larger leg, so it can't add exposure. `hedgeQty` is how much of
+ * the spot balance belongs to this position (undefined = all of it).
+ * Also repairs half-finished entries/exits after a crash.
+ */
+export async function reconcileHedge(
+  ex: ExchangeClient,
+  p: { coin: string; hedgeQty?: number },
+  opts: ExecOptions = DEFAULT_EXEC_OPTIONS,
+): Promise<LegState> {
+  const short = async () => Math.max(0, -(await ex.perpSize(p.coin)));   // our shorts only
+  let perpSz  = await short();
+  const balance = await ex.hedgeBalance(p.coin);
+  let owned   = p.hedgeQty === undefined ? balance : Math.min(balance, p.hedgeQty);
+
+  const excessPerp = await ex.roundSize(p.coin, 'perp', perpSz - owned);
+  if (excessPerp > EPS) {
+    await fillOrder(ex, { coin: p.coin, market: 'perp', isBuy: true, sz: excessPerp, maker: false }, opts);
+    perpSz = await short();
+  }
+  const excessSpot = await ex.roundSize(p.coin, 'spot', owned - perpSz);
+  if (excessSpot > EPS) {
+    await fillOrder(ex, { coin: p.coin, market: 'spot', isBuy: false, sz: excessSpot, maker: false }, opts);
+    const after = await ex.hedgeBalance(p.coin);
+    owned = Math.max(0, owned - (balance - after));
+  }
+  return { perpSz, spotSz: owned };
+}
+
+/**
+ * Reduce a hedged position by `fraction` (0..1] on BOTH legs: buy back that
+ * much perp, then sell the same quantity of spot the perp actually lost.
+ * Any mismatch left over (e.g. the spot sell failed) is fixed by reconcileHedge.
+ */
+export async function reducePosition(
+  ex: ExchangeClient,
+  p: { coin: string; fraction: number; hedgeQty?: number },
+  opts: ExecOptions = DEFAULT_EXEC_OPTIONS,
+): Promise<LegState> {
+  const short = async () => Math.max(0, -(await ex.perpSize(p.coin)));
+  const before = await short();
+  const qty = await ex.roundHedgeSize(p.coin, before * Math.min(1, Math.max(0, p.fraction)));
+  let hedgeQty = p.hedgeQty;
+  if (qty > EPS) {
+    await fillOrder(ex, { coin: p.coin, market: 'perp', isBuy: true, sz: qty, maker: false }, opts);
+    const sell = await ex.roundSize(p.coin, 'spot', before - (await short()));
+    if (sell > EPS) {
+      const balBefore = await ex.hedgeBalance(p.coin);
+      await fillOrder(ex, { coin: p.coin, market: 'spot', isBuy: false, sz: sell, maker: false }, opts);
+      const sold = balBefore - (await ex.hedgeBalance(p.coin));
+      if (hedgeQty !== undefined) hedgeQty = Math.max(0, hedgeQty - sold);
+    }
+  }
+  return reconcileHedge(ex, { coin: p.coin, hedgeQty }, opts);
+}
+
+/**
+ * Margin buffer rule: keep perp account value ≥ `minRatio` × maintenance
+ * margin. Returns the fraction to cut ALL positions by (0 = nothing to do),
+ * aiming for `targetRatio` so it doesn't trigger again on the next tick.
+ * Maintenance scales with size, so cutting by f scales it by (1 − f).
+ */
+export function marginReductionFraction(
+  m: { accountValue: number; maintenanceMargin: number },
+  minRatio = 3,
+  targetRatio = 4,
+): number {
+  if (m.maintenanceMargin <= 0) return 0;
+  if (m.accountValue >= minRatio * m.maintenanceMargin) return 0;
+  if (m.accountValue <= 0) return 1;
+  return Math.min(1, Math.max(0, 1 - m.accountValue / (targetRatio * m.maintenanceMargin)));
+}

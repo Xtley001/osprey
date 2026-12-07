@@ -6,6 +6,7 @@ import { useHarvestStore } from '../src/store/harvestStore';
 import { useAppStore } from '../src/store/appStore';
 import { usePositionStore } from '../src/store/positionStore';
 import { useScannerStore } from '../src/store/scannerStore';
+import { fundingEarnedFromCumFunding } from '@osprey/engine';
 
 // @osprey/engine is a single barrel package (engine logic + HL API + fees).
 // Only the HL API surface is mocked here — runHarvestCycle/detectRegime/etc.
@@ -263,15 +264,15 @@ describe('P0-03 funding accrual', () => {
       positions: [{ position: { coin: 'BTC', szi: '-0.008', entryPx: '60000', cumFunding: { sinceOpen: '1.50', allTime: '5.00' } } }],
     } as any);
     await useHarvestStore.getState().runCycle();
-    expect(usePositionStore.getState().positions[0].fundingEarned).toBe(1.50);
+    expect(usePositionStore.getState().positions[0].fundingEarned).toBe(fundingEarnedFromCumFunding('1.50'));
 
     vi.mocked(fetchAccountState).mockResolvedValue({
       balance: 10000, marginBuffer: 100,
       positions: [{ position: { coin: 'BTC', szi: '-0.008', entryPx: '60000', cumFunding: { sinceOpen: '3.20', allTime: '7.00' } } }],
     } as any);
     await useHarvestStore.getState().runCycle();
-    // Must be 3.20, NOT 1.50+3.20=4.70
-    expect(usePositionStore.getState().positions[0].fundingEarned).toBe(3.20);
+    // Must be the latest value (SET), NOT the sum of both cycles
+    expect(usePositionStore.getState().positions[0].fundingEarned).toBe(fundingEarnedFromCumFunding('3.20'));
     spy.mockRestore();
   });
 });

@@ -13,7 +13,11 @@ import {
 } from './exchange';
 
 interface L2Level { px: string; sz: string }
-interface ClearinghouseState { assetPositions?: Array<{ position: { coin: string; szi: string } }> }
+interface ClearinghouseState {
+  assetPositions?: Array<{ position: { coin: string; szi: string } }>;
+  marginSummary?: { accountValue: string };
+  crossMaintenanceMarginUsed?: string;
+}
 interface SpotState { balances?: Array<{ coin: string; total: string }> }
 
 export class HyperliquidExchange implements ExchangeClient {
@@ -86,6 +90,14 @@ export class HyperliquidExchange implements ExchangeClient {
     const token = (await this.client.spotMarket(coin)).base;
     const d = await hlInfo<SpotState>({ type: 'spotClearinghouseState', user: this.address });
     return parseFloat(d.balances?.find(b => b.coin === token)?.total ?? '0') || 0;
+  }
+
+  async marginState(): Promise<{ accountValue: number; maintenanceMargin: number }> {
+    const d = await hlInfo<ClearinghouseState>({ type: 'clearinghouseState', user: this.address });
+    return {
+      accountValue:      parseFloat(d.marginSummary?.accountValue ?? '0') || 0,
+      maintenanceMargin: parseFloat(d.crossMaintenanceMarginUsed ?? '0') || 0,
+    };
   }
 
   hasSpotHedge(coin: string): Promise<boolean> { return this.client.hasSpotHedge(coin); }
