@@ -5,7 +5,7 @@ import { useAppStore } from '../../store/appStore';
 import { usePositionStore } from '../../store/positionStore';
 import { toast } from './Toast';
 import { formatUSD, formatRateRaw } from '@osprey/engine';
-import { placeMarketOrder } from '@osprey/engine';
+import { enterPosition, HyperliquidExchange } from '@osprey/engine';
 import { buildSigner } from '../../api/signing';
 import { getActiveSigner } from '../../hooks/useWallet';
 import type { FundingRate } from '@osprey/engine';
@@ -68,47 +68,44 @@ export const EntryModal: React.FC<EntryModalProps> = ({ pair, onClose }) => {
         return;
       }
 
-      const coinSz  = parseFloat((notional / pair.price).toFixed(4));
-      const worstPx = pair.price * 0.9995;
+      // Same two-leg executor as the harvest engine: perp short + spot hedge,
+      // maker-first at the touch, hedge sized from the perp's filled quantity,
+      // perp unwound if the hedge can't be bought.
+      const ex = new HyperliquidExchange(wallet.address!, signer);
+      const r = await enterPosition(ex, { coin: pair.symbol, sz: notional / pair.price, hedge: true });
 
-      let result = await placeMarketOrder({
-        coin: pair.symbol, isBuy: false,
-        sz: coinSz, px: worstPx,
-        address: wallet.address!,
-        signer,
-        tif: 'Alo',
-      });
-
-      if (!result.success && result.error?.includes('Would immediately cross')) {
-        result = await placeMarketOrder({
-          coin: pair.symbol, isBuy: false,
-          sz: coinSz, px: pair.price * 0.99,
-          address: wallet.address!,
-          signer,
-          tif: 'Ioc',
-        });
-      }
-
-      if (!result.success) {
-        toast.error(`Order failed: ${result.error}`);
+      if (r.status !== 'entered') {
+        toast.error(r.status === 'unhedged'
+          ? `${pair.symbol}: entry left an unhedged leg (${r.reason}) — close it on Hyperliquid`
+          : `Entry failed: ${r.reason}`);
+        if (r.status === 'unhedged') {
+          // Track it so the harvest engine flattens it on its next cycle.
+          openPos({
+            symbol: pair.symbol, entryTime: Date.now(), entryPrice: pair.price, entryRate: pair.currentRate,
+            notional: r.perpSz * pair.price, fundingEarned: 0, feesPaid: 0, currentPrice: pair.price,
+            currentRate: pair.currentRate, hedgeDrift: 0, hoursHeld: 0, status: 'UNHEDGED',
+          });
+        }
         setSubmitting(false);
         return;
       }
-      toast.success(`Order placed · ID: ${result.orderId ?? 'confirmed'}`);
+      toast.success(`Entered ${pair.symbol} · ${r.perpSz} perp / ${r.spotSz} spot`);
 
-      // Track position in store
+      const px = r.avgPx ?? pair.price;
       openPos({
         symbol:        pair.symbol,
         entryTime:     Date.now(),
-        entryPrice:    pair.price,
+        entryPrice:    px,
         entryRate:     pair.currentRate,
-        notional,
+        notional:      r.perpSz * px,
         fundingEarned: 0,
         feesPaid:      entryFee,
         currentPrice:  pair.price,
         currentRate:   pair.currentRate,
         hedgeDrift:    0,
         hoursHeld:     0,
+        coinQty:       r.spotSz,
+        status:        'OPEN',
       });
 
       onClose();

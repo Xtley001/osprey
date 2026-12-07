@@ -31,3 +31,7 @@ export type { AgentKeyMeta } from './types/wallet';
 export * from './utils/constants';
 export * from './utils/format';
 export * from './utils/rateColor';
+
+export * from './exec/exchange';
+export * from './exec/executor';
+export * from './exec/hyperliquidExchange';

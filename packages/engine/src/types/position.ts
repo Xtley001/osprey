@@ -11,6 +11,13 @@ export interface Position {
   currentRate: number;
   hedgeDrift: number;     // %
   hoursHeld: number;
+  /** Hedge quantity in coins (spot to sell on exit). Absent on positions opened before M2. */
+  coinQty?: number;
+  /**
+   * 'UNHEDGED': an entry or exit left one leg open. The engine retries a full
+   * exit every cycle until the venue is flat for this symbol.
+   */
+  status?: 'OPEN' | 'UNHEDGED';
 }
 
 export interface Trade {

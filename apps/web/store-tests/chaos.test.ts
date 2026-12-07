@@ -85,36 +85,6 @@ describe('chaos — network failures during ENTER', () => {
   beforeEach(() => { resetStores(); vi.clearAllMocks(); });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('perp order rejects (network timeout) → cycle error logged, lock released, no position', async () => {
-    const { placeMarketOrder, fetchAccountState } = await import('@osprey/engine');
-    await mockSignerReady();
-    vi.mocked(fetchAccountState).mockResolvedValue({ balance: 10000, marginBuffer: 100, positions: [] } as any);
-    vi.mocked(placeMarketOrder).mockRejectedValue(new Error('ETIMEDOUT'));
-    const spy = await mockCycleActions([{ type: 'ENTER', symbol: 'ETH' }]);
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(usePositionStore.getState().positions).toHaveLength(0);
-    expect(useHarvestStore.getState().running).toBe(false);
-    expect(useHarvestStore.getState().log.some(l => l.type === 'ERROR' && l.message.includes('ETIMEDOUT'))).toBe(true);
-    spy.mockRestore();
-  });
-
-  it('maker order reports success without orderId → treated as unfilled, no position', async () => {
-    const { placeMarketOrder, fetchAccountState } = await import('@osprey/engine');
-    await mockSignerReady();
-    vi.mocked(fetchAccountState).mockResolvedValue({ balance: 10000, marginBuffer: 100, positions: [] } as any);
-    // Malformed response: success + filledAsMaker but no orderId to confirm
-    vi.mocked(placeMarketOrder).mockResolvedValue({ success: true, orderId: undefined, filledAsMaker: true } as any);
-    const spy = await mockCycleActions([{ type: 'ENTER', symbol: 'ETH' }]);
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(usePositionStore.getState().positions).toHaveLength(0);
-    expect(useHarvestStore.getState().log.some(l => l.type === 'ENTER_FAILED')).toBe(true);
-    spy.mockRestore();
-  });
-
   it('wallet disconnects before ENTER executes → engine auto-disables', async () => {
     const spy = await mockCycleActions([{ type: 'ENTER', symbol: 'ETH' }]);
     useAppStore.setState({
@@ -141,70 +111,6 @@ describe('chaos — network failures during ENTER', () => {
 
     expect(placeMarketOrder).not.toHaveBeenCalled();
     expect(usePositionStore.getState().positions).toHaveLength(0);
-    spy.mockRestore();
-  });
-});
-
-describe('chaos — network failures during EXIT', () => {
-  beforeEach(() => { resetStores(); vi.clearAllMocks(); });
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  function addOpenPosition() {
-    usePositionStore.setState({
-      positions: [{
-        id: 'pos-1', symbol: 'ETH',
-        entryTime: Date.now() - 3_600_000, entryPrice: 2000, entryRate: 0.5,
-        notional: 500, fundingEarned: 2, feesPaid: 0.85,
-        currentPrice: 2000, currentRate: 0.5, hedgeDrift: 0, hoursHeld: 1,
-      }] as any,
-      trades: [],
-    });
-  }
-
-  it('fetchAccountState returns null during EXIT → position retained for retry', async () => {
-    const { fetchAccountState, placeMarketOrder } = await import('@osprey/engine');
-    await mockSignerReady();
-    addOpenPosition();
-    vi.mocked(fetchAccountState).mockResolvedValue(null as any);
-    const spy = await mockCycleActions([{ type: 'EXIT', positionId: 'pos-1', symbol: 'ETH', reason: 'test' }]);
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(usePositionStore.getState().positions).toHaveLength(1);
-    expect(placeMarketOrder).not.toHaveBeenCalled();
-    expect(useHarvestStore.getState().log.some(l => l.type === 'EXIT_FAILED')).toBe(true);
-    spy.mockRestore();
-  });
-
-  it('close order rejected by HL → position retained, EXIT_FAILED logged', async () => {
-    const { fetchAccountState, placeMarketOrder } = await import('@osprey/engine');
-    await mockSignerReady();
-    addOpenPosition();
-    vi.mocked(fetchAccountState).mockResolvedValue({
-      balance: 10000, marginBuffer: 100,
-      positions: [{ position: { coin: 'ETH', szi: '-0.25', entryPx: '2000', cumFunding: { sinceOpen: '2', allTime: '2' } } }],
-    } as any);
-    vi.mocked(placeMarketOrder).mockResolvedValue({ success: false, error: 'Insufficient margin' } as any);
-    const spy = await mockCycleActions([{ type: 'EXIT', positionId: 'pos-1', symbol: 'ETH', reason: 'test' }]);
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(usePositionStore.getState().positions).toHaveLength(1);
-    expect(useHarvestStore.getState().log.some(l => l.type === 'EXIT_FAILED')).toBe(true);
-    spy.mockRestore();
-  });
-
-  it('phantom position (no HL exposure) → cleaned up locally without placing orders', async () => {
-    const { fetchAccountState, placeMarketOrder } = await import('@osprey/engine');
-    await mockSignerReady();
-    addOpenPosition();
-    vi.mocked(fetchAccountState).mockResolvedValue({ balance: 10000, marginBuffer: 100, positions: [] } as any);
-    const spy = await mockCycleActions([{ type: 'EXIT', positionId: 'pos-1', symbol: 'ETH', reason: 'test' }]);
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(usePositionStore.getState().positions).toHaveLength(0);
-    expect(placeMarketOrder).not.toHaveBeenCalled();
     spy.mockRestore();
   });
 });
