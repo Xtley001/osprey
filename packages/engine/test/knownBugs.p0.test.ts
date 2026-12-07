@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Wallet } from 'ethers';
-import { placeMarketOrder, placeSpotOrder, fetchFundingRates } from '../src';
+import { placeMarketOrder, placeSpotOrder, fetchFundingRates, resetHyperliquidClient } from '../src';
 import { standardVenue, type FakeHyperliquid } from '../src/testing';
 
 let venue: FakeHyperliquid;
@@ -18,12 +18,13 @@ const address = signer.address;
 beforeEach(async () => {
   venue = standardVenue();
   vi.stubGlobal('fetch', venue.fetch);
+  resetHyperliquidClient();
   await fetchFundingRates();          // populates the client's coin-index cache
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('P0-5 spot symbol mapping', () => {
-  it.fails('a spot hedge order for ETH buys UETH (pair "@2")', async () => {
+  it('a spot hedge order for ETH buys UETH (pair "@2")', async () => {
     const r = await placeSpotOrder({ coin: 'ETH', isBuy: true, sz: 0.1, px: 3100, address, signer, tif: 'Ioc' });
     expect(r.error).toBeUndefined();
     expect(r.success).toBe(true);
@@ -31,15 +32,14 @@ describe('P0-5 spot symbol mapping', () => {
   });
 
   it('control: legacy-named PURR/USDC resolves today', async () => {
-    // 25, not 20: whole-unit sizes ending in 0 are truncated (see P0-9 below).
-    const r = await placeSpotOrder({ coin: 'PURR', isBuy: true, sz: 25, px: 1.1, address, signer, tif: 'Ioc' });
+    const r = await placeSpotOrder({ coin: 'PURR', isBuy: true, sz: 20, px: 1.1, address, signer, tif: 'Ioc' });
     expect(r.success).toBe(true);
-    expect(venue.spotBalance('PURR')).toBe(25);
+    expect(venue.spotBalance('PURR')).toBe(20);
   });
 });
 
 describe('P0-8 nonce collisions', () => {
-  it.fails('two orders signed in the same millisecond both reach the book', async () => {
+  it('two orders signed in the same millisecond both reach the book', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_750_000_000_000);
     const [a, b] = await Promise.all([
       placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.01, px: 2990, address, signer, tif: 'Ioc' }),
@@ -54,20 +54,20 @@ describe('P0-8 nonce collisions', () => {
 describe('P0-9 size formatting', () => {
   // formatSz strips trailing zeros with /\.?0+$/. With szDecimals = 0 there is
   // no decimal point, so it eats integer zeros: "500" -> "5", "1000" -> "1".
-  it.fails('a 500-unit order on a szDecimals=0 coin is sent as 500, not 5', async () => {
+  it('a 500-unit order on a szDecimals=0 coin is sent as 500, not 5', async () => {
     const r = await placeMarketOrder({ coin: 'PURR', isBuy: false, sz: 500, px: 0.99, address, signer, tif: 'Ioc' });
     expect(r.error).toBeUndefined();
     expect(venue.perpSzi('PURR')).toBe(-500);
   });
 
-  it.fails('a 1000-unit spot buy on PURR/USDC buys 1000, not 1', async () => {
+  it('a 1000-unit spot buy on PURR/USDC buys 1000, not 1', async () => {
     await placeSpotOrder({ coin: 'PURR', isBuy: true, sz: 1000, px: 1.1, address, signer, tif: 'Ioc' });
     expect(venue.spotBalance('PURR')).toBe(1000);
   });
 });
 
 describe('P0-9 price formatting', () => {
-  it.fails('a valid limit price is never turned into an invalid tick (6 significant figures)', async () => {
+  it('a valid limit price is never turned into an invalid tick (6 significant figures)', async () => {
     // 3000.55 must be rounded to a valid HL price (≤5 sig figs) before signing.
     const r = await placeMarketOrder({ coin: 'ETH', isBuy: true, sz: 0.01, px: 3000.55, address, signer, tif: 'Ioc' });
     expect(r.error).toBeUndefined();

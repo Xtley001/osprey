@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Wallet } from 'ethers';
-import { DEFAULT_HARVEST_CONFIG, fetchFundingRates, type HarvestConfig } from '@osprey/engine';
+import { DEFAULT_HARVEST_CONFIG, fetchFundingRates, resetHyperliquidClient, type HarvestConfig } from '@osprey/engine';
 import { standardVenue, checkInvariants, formatViolations, type FakeHyperliquid } from '@osprey/engine/src/testing';
 import { useHarvestStore } from '../src/store/harvestStore';
 import { useAppStore } from '../src/store/appStore';
@@ -41,6 +41,7 @@ async function setup(config: Partial<HarvestConfig> = {}) {
   // Only PURR is a candidate unless a test says otherwise.
   for (const c of ['BTC', 'ETH', 'NVDA']) venue.setFunding(c, 0);
   vi.stubGlobal('fetch', venue.fetch);
+  resetHyperliquidClient();
 
   const walletMod = await import('../src/hooks/useWallet');
   vi.spyOn(walletMod, 'getActiveSigner').mockReturnValue(async () => signer);
@@ -59,16 +60,12 @@ async function setup(config: Partial<HarvestConfig> = {}) {
   usePositionStore.setState({ positions: [], trades: [] });
 }
 
-/**
- * Seed an already-open, correctly hedged 512-PURR position at $1.
- * 512, not 500: a whole-unit size ending in 0 is truncated by formatSz (P0-9,
- * "500" is sent as "5"), which would mask the bug each scenario targets.
- */
+/** Seed an already-open, correctly hedged 500-PURR position at $1. */
 function seedHedgedPurr() {
-  venue.seedPerpPosition('PURR', -512, 1);
-  venue.setSpotBalance('PURR', 512);
+  venue.seedPerpPosition('PURR', -500, 1);
+  venue.setSpotBalance('PURR', 500);
   usePositionStore.getState().openPosition({
-    symbol: 'PURR', entryTime: Date.now(), entryPrice: 1, entryRate: 0.0002, notional: 512,
+    symbol: 'PURR', entryTime: Date.now(), entryPrice: 1, entryRate: 0.0002, notional: 500,
     fundingEarned: 0, feesPaid: 0, currentPrice: 1, currentRate: 0.0002, hedgeDrift: 0, hoursHeld: 0,
   });
 }

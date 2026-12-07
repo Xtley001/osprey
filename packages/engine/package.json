@@ -14,6 +14,7 @@
     "ethers": "^6.13.3"
   },
   "devDependencies": {
+    "fast-check": "^4.11.0",
     "typescript": "^5.6.2",
     "vitest": "^2.1.2"
   }

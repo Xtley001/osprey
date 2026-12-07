@@ -14,6 +14,8 @@ import { useScannerStore } from '../src/store/scannerStore';
 
 vi.mock('@osprey/engine', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@osprey/engine')>()),
+  // Rounding is covered by engine property tests; sizes pass through here.
+  roundHedgeSize:    vi.fn(async (_coin: string, sz: number) => sz),
   placeMarketOrder:  vi.fn(),
   placeSpotOrder:    vi.fn(),
   fetchAccountState: vi.fn(),
