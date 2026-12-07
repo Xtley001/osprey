@@ -242,6 +242,9 @@ export class FakeHyperliquid {
   }
 
   /** Settle one hour of funding on every open perp position. */
+  /** Remove all pending injected faults. */
+  clearFaults(): void { this.faults.length = 0; }
+
   settleFunding(): void {
     for (const [coin, pos] of this.perpPositions) {
       const p = this.perp(coin);

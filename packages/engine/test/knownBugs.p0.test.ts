@@ -8,7 +8,10 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Wallet } from 'ethers';
-import { placeMarketOrder, placeSpotOrder, fetchFundingRates, resetHyperliquidClient } from '../src';
+import {
+  placeMarketOrder, placeSpotOrder, fetchFundingRates, resetHyperliquidClient,
+  HyperliquidExchange, fillOrder, classifyHlOrderError, DEFAULT_EXEC_OPTIONS,
+} from '../src';
 import { standardVenue, type FakeHyperliquid } from '../src/testing';
 
 let venue: FakeHyperliquid;
@@ -76,18 +79,19 @@ describe('P0-9 price formatting', () => {
 });
 
 describe('P0-6 post-only pricing', () => {
-  it.fails('Osprey entry pricing (Alo SELL at mark × 0.9995) rests on the book instead of being rejected', async () => {
-    // Same price Osprey's harvestStore uses for the perp entry leg.
-    const r = await placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.01, px: 3000 * 0.9995, address, signer, tif: 'Alo' });
-    expect(r.error).toBeUndefined();
-    expect(r.success).toBe(true);
+  // Entries used to post-only SELL at mark × 0.9995 — below the bid, so it always
+  // crossed and was rejected. The executor now joins the touch from l2Book.
+  it("the executor's post-only entry order rests on the book instead of being rejected", async () => {
+    const ex = new HyperliquidExchange(address, signer);
+    const opts = { ...DEFAULT_EXEC_OPTIONS, makerTimeoutMs: 1, pollMs: 1, takerAttempts: 0, sleep: async () => {} };
+    const r = await fillOrder(ex, { coin: 'ETH', market: 'perp', isBuy: false, sz: 0.01, maker: true }, opts);
+    expect(r.lastError).toBeUndefined();
+    expect(venue.rejects).toEqual([]);
   });
 
-  it('the rejection text does not contain the phrase Osprey checks for its taker fallback', async () => {
+  it("HL's post-only rejection text is recognised by kind (the old fallback matched different text)", async () => {
     const r = await placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.01, px: 3000 * 0.9995, address, signer, tif: 'Alo' });
     expect(r.success).toBe(false);
-    // harvestStore falls back to Ioc only if error includes 'Would immediately cross'.
-    expect(r.error).not.toContain('Would immediately cross');
-    expect(r.error).toMatch(/Post only order would have immediately matched/);
+    expect(classifyHlOrderError(r.error!)).toBe('wouldCross');
   });
 });

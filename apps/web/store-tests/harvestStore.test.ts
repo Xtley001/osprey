@@ -155,33 +155,6 @@ describe('F-02 signer path', () => {
     spy.mockRestore();
   });
 
-  it('ENTER with agent signer → placeMarketOrder called with signer', async () => {
-    const { placeMarketOrder, fetchAccountState } = await import('@osprey/engine');
-    const { detectInjectedWallet } = await import('../src/api/signing');
-    vi.mocked(detectInjectedWallet).mockReturnValue(null);
-    vi.mocked(fetchAccountState).mockResolvedValue({ balance: 10000, marginBuffer: 100, positions: [] } as any);
-    vi.mocked(placeMarketOrder).mockResolvedValue({ success: true, orderId: '42', filledAsMaker: false });
-
-    const walletMod = await import('../src/hooks/useWallet');
-    const mockSigner = { signTypedData: vi.fn().mockResolvedValue('0xsig') } as any;
-    vi.spyOn(walletMod, 'getActiveSigner').mockReturnValue(async () => mockSigner);
-
-    connectWallet(true);
-    enableEngine();
-    addPair('ETH', 0.5, 2000);
-
-    const harvestMod = await import('@osprey/engine');
-    const spy = vi.spyOn(harvestMod, 'runHarvestCycle').mockReturnValue({
-      actions: [{ type: 'ENTER', symbol: 'ETH' }] as any, logLines: [],
-    });
-
-    await useHarvestStore.getState().runCycle();
-
-    expect(placeMarketOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ coin: 'ETH', isBuy: false, signer: mockSigner })
-    );
-    spy.mockRestore();
-  });
 });
 
 // ── RB-05 / Phase 1.6 ────────────────────────────────────────────────────────

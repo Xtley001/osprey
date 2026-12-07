@@ -22,6 +22,17 @@ function fetchWithTimeout(
   return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
+/** POST /info. Throws on HTTP or network failure. */
+export async function hlInfo<T = unknown>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Hyperliquid info ${String(body.type)}: HTTP ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
 // ── Market metadata + nonces, held by a client instance ──────────────────────
 // HL orders need a numeric asset id and must respect per-market tick/lot
 // rules. Metadata is loaded lazily and kept per client instance, not in
@@ -389,8 +400,9 @@ async function signHyperliquidAction(
 //   placeMarketOrder({ ..., tif: 'Alo' })  ← default, maker entry
 //   placeMarketOrder({ ..., tif: 'Ioc' })  ← urgent exit, taker fill
 //
-// If an 'Alo' order is rejected (would cross), the error message contains
-// "Would immediately cross" — caller should retry with tif: 'Ioc'.
+// If an 'Alo' order would cross, HL rejects it ("Post only order would have
+// immediately matched…"). Don't match that text at call sites: use the
+// executor (exec/executor.ts), which branches on classifyHlOrderError kinds.
 
 export type OrderTif = 'Ioc' | 'Gtc' | 'Alo';
 
@@ -398,9 +410,17 @@ export type OrderTif = 'Ioc' | 'Gtc' | 'Alo';
 // The call site (harvestStore) builds the Signer via buildSigner() and
 // passes it directly, so placeMarketOrder has no dependency on BrowserProvider
 // or raw private keys.  This also makes unit tests trivially mockable.
-type OrderResult = { success: boolean; orderId?: string; error?: string; filledAsMaker?: boolean };
+export type OrderResult = {
+  success: boolean;
+  orderId?: string;
+  error?: string;
+  filledAsMaker?: boolean;
+  /** Size filled immediately (from the `filled` status). 0 when the order rests. */
+  filledSz?: number;
+  avgPx?: number;
+};
 
-interface OrderParams {
+export interface OrderParams {
   coin:     string;
   isBuy:    boolean;
   sz:       number;
@@ -466,7 +486,9 @@ async function postOrder(
     if (status?.error) return { success: false, error: status.error };
     const orderId       = (status?.resting?.oid ?? status?.filled?.oid)?.toString();
     const filledAsMaker = !!status?.resting;   // resting = posted on book = maker fee
-    return { success: true, orderId, filledAsMaker };
+    const filledSz      = status?.filled ? parseFloat(status.filled.totalSz) : 0;
+    const avgPx         = status?.filled ? parseFloat(status.filled.avgPx) : undefined;
+    return { success: true, orderId, filledAsMaker, filledSz, avgPx };
   }
   return {
     success: false,
