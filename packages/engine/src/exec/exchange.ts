@@ -56,6 +56,8 @@ export interface ExchangeClient {
   roundHedgeSize(coin: string, sz: number): Promise<number>;
   /** Round DOWN to the lot of one market. */
   roundSize(coin: string, market: Market, sz: number): Promise<number>;
+  /** Perp account value and the maintenance margin it must stay above. */
+  marginState(): Promise<{ accountValue: number; maintenanceMargin: number }>;
 }
 
 /** Map Hyperliquid's documented error texts to a kind. Keep all text matching here. */

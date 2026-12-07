@@ -11,8 +11,12 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { HarvestConfig, HarvestLogEntry, HarvestState } from '@osprey/engine';
 import {
-  placeSpotOrder,
   DEFAULT_HARVEST_CONFIG,
+  fundingEarnedFromCumFunding,
+  hasSpotHedge,
+  reconcileHedge,
+  reducePosition,
+  marginReductionFraction,
   runHarvestCycle,
   setHistoryCache,
   detectRegime,
@@ -143,7 +147,7 @@ export const useHarvestStore = create<HarvestStore>()(
             for (const hlPos of acct.positions) {
               const local = positions.find(p => p.symbol === hlPos.position.coin);
               if (!local) continue;
-              const liveFunding = parseFloat(hlPos.position.cumFunding?.sinceOpen ?? '0');
+              const liveFunding = fundingEarnedFromCumFunding(hlPos.position.cumFunding?.sinceOpen);
               if (isFinite(liveFunding) && liveFunding !== local.fundingEarned) {
                 usePositionStore.getState().updatePosition(local.id, { fundingEarned: liveFunding });
               }
@@ -193,6 +197,19 @@ export const useHarvestStore = create<HarvestStore>()(
 
       const accountMarginBuffer = appState.accountMarginBuffer;
 
+      // P0-7: in hl_spot mode only perps with a spot hedge market may be entered.
+      // If hedge metadata can't be loaded, enter nothing this cycle.
+      let canEnter: (symbol: string) => boolean = () => true;
+      if (config.hedgeMode === 'hl_spot') {
+        try {
+          const flags = await Promise.all(pairs.map(p => hasSpotHedge(p.symbol)));
+          const hedgeable = new Set(pairs.filter((_, i) => flags[i]).map(p => p.symbol));
+          canEnter = (symbol) => hedgeable.has(symbol);
+        } catch {
+          canEnter = () => false;
+        }
+      }
+
       const { actions, logLines } = runHarvestCycle(
         pairs,
         positionsWithHours,
@@ -202,6 +219,7 @@ export const useHarvestStore = create<HarvestStore>()(
         hwm,
         accountMarginBuffer,
         roundTripFees,
+        canEnter,
       );
 
       // Append equity curve point
@@ -285,6 +303,39 @@ export const useHarvestStore = create<HarvestStore>()(
         }
       }
       const unhedgedIds = new Set(unhedged.map(p => p.id));
+
+      // ── Hedge integrity + margin (hl_spot) ───────────────────────────────
+      // Hedge on COIN QUANTITY, never on price drift (P0-3): equal quantities
+      // are delta-neutral at any price. reconcileHedge only ever reduces the
+      // larger leg, and also finishes entries/exits a crash left half-done.
+      // Margin: if account value < 3× maintenance, cut every position on both
+      // legs. (USDC spot→perp transfers need the main wallet's signature, which
+      // an agent key can't give, so reducing is the automatic action.)
+      const tracked = usePositionStore.getState().positions.filter(p => p.status !== 'UNHEDGED');
+      if (hedge && tracked.length > 0) {
+        const ex = await getExchange();
+        if (ex) {
+          let cut = 0;
+          try { cut = marginReductionFraction(await ex.marginState()); } catch { /* retry next cycle */ }
+          if (cut > 0) log('REBALANCE', '', `Margin buffer low — reducing all positions by ${(cut * 100).toFixed(1)}% on both legs`);
+          for (const pos of tracked) {
+            try {
+              const r = cut > 0
+                ? await reducePosition(ex, { coin: pos.symbol, fraction: cut, hedgeQty: pos.coinQty }, HARVEST_EXEC_OPTIONS)
+                : await reconcileHedge(ex, { coin: pos.symbol, hedgeQty: pos.coinQty }, HARVEST_EXEC_OPTIONS);
+              if (r.perpSz === 0 && r.spotSz === 0) {
+                usePositionStore.getState().closePosition(pos.id);
+                bookExitTotals(pos);
+                log('INFO', pos.symbol, `${pos.symbol}: nothing left on the venue — position closed`);
+              } else if (r.spotSz !== pos.coinQty) {
+                const px = pos.entryPrice;
+                usePositionStore.getState().updatePosition(pos.id, { coinQty: r.spotSz, notional: r.perpSz * px });
+                if (pos.coinQty !== undefined) log('REBALANCE', pos.symbol, `Hedge reconciled: ${r.perpSz} perp / ${r.spotSz} spot`);
+              }
+            } catch { /* venue error — retry next cycle */ }
+          }
+        }
+      }
 
       // Sizing via buildPortfolio, against current positions and live balance.
       const allocate = async (symbol: string) => {
@@ -390,65 +441,6 @@ export const useHarvestStore = create<HarvestStore>()(
           bookExitTotals(oldPos);
           if (await enter(action.toSymbol, 'ROTATE_FAILED', `Rotated out of ${action.fromSymbol}; `)) {
             toast.success(`Rotated ${action.fromSymbol} → ${action.toSymbol} · +$${action.gain.toFixed(2)}/day`);
-          }
-        }
-      }
-
-      // ── Phase 6.3 / R-07: Drift rebalancing for hl_spot positions ─────────
-      // Only fires for hl_spot mode positions that drifted beyond threshold.
-      // Uses computeRebalanceDelta from deltaHedge.ts (zero-referenced until now).
-      if (config.hedgeMode === 'hl_spot' && wallet.connected && wallet.address) {
-        const getSignerFn = getActiveSigner();
-        const hasInjected = !!detectInjectedWallet();
-        if (getSignerFn || hasInjected) {
-          const currentPositionsForRebalance = usePositionStore.getState().positions;
-          for (const pos of currentPositionsForRebalance) {
-            const pair = pairs.find(p => p.symbol === pos.symbol);
-            if (!pair || !pair.price) continue;
-
-            const { computeRebalanceDelta } = await import('@osprey/engine');
-
-            // Derive current notionals from price drift.
-            // Coin size is fixed at entry; as price moves the perp's current-value
-            // diverges from the spot leg's original-entry-value, triggering rebalance.
-            const coinSz          = pos.entryPrice > 0 ? pos.notional / pos.entryPrice : 0;
-            const perpNotionalNow = coinSz * pair.price;       // current mark value
-            const spotNotionalNow = pos.notional;              // spot not yet rebalanced
-
-            const delta = computeRebalanceDelta({
-              perpNotional: perpNotionalNow,
-              spotNotional: spotNotionalNow,
-              currentPrice: pair.price,
-            });
-
-            const driftPct = pos.entryPrice > 0
-              ? Math.abs((pair.price - pos.entryPrice) / pos.entryPrice)
-              : 0;
-
-            if (delta.direction !== 'none' && driftPct > config.rebalanceThreshold) {
-              try {
-                const rebalanceSigner = getSignerFn
-                  ? await getSignerFn()
-                  : await buildSigner({ mode: 'browser', provider: detectInjectedWallet()! });
-
-                const rebalResult = await placeSpotOrder({
-                  coin: pos.symbol,
-                  isBuy: delta.direction === 'buy_spot',
-                  sz: delta.adjustmentCoins,
-                  px: pair.price * (delta.direction === 'buy_spot' ? 1.001 : 0.999),
-                  address: wallet.address!,
-                  signer: rebalanceSigner,
-                  tif: 'Ioc',
-                });
-
-                set(s => ({
-                  log: [{ id: _logId++, timestamp: Date.now(), type: 'REBALANCE' as const, symbol: pos.symbol,
-                    message: rebalResult.success
-                      ? `Rebalance ${delta.direction} $${delta.adjustmentUSDC.toFixed(2)} (drift ${(driftPct*100).toFixed(1)}%)`
-                      : `Rebalance failed: ${rebalResult.error}` }, ...s.log],
-                }));
-              } catch { /* non-critical — skip this position's rebalance */ }
-            }
           }
         }
       }

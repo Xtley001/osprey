@@ -128,7 +128,7 @@ describe('P0-4 exit price must track the market, not entry', () => {
 });
 
 describe('P0-3 rebalancing must not accumulate exposure', () => {
-  it.fails('three cycles after a 20% move keep perp and spot quantities equal', async () => {
+  it('three cycles after a 20% move keep perp and spot quantities equal', async () => {
     seedHedgedPurr();
     venue.movePrice('PURR', 1.2);
     for (let i = 0; i < 3; i++) await cycle();

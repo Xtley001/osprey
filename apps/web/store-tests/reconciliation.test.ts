@@ -5,12 +5,14 @@
  *  1. positionStore survives a simulated rehydrate (persist middleware)
  *  2. Reconcile MATCH — fundingEarned updated from live HL
  *  3. Reconcile ORPHAN-ON-HL — adopted into tracking
- *  4. Reconcile ORPHAN-LOCAL — closed + logged
+ *  4. Reconcile ORPHAN-LOCAL — marked UNHEDGED for the next cycle to clean up
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { usePositionStore } from '../src/store/positionStore';
 import { useAppStore }      from '../src/store/appStore';
+import { reconcileWithVenue } from '../src/hooks/useStartupReconciliation';
+import { fundingEarnedFromCumFunding } from '@osprey/engine';
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
@@ -121,26 +123,10 @@ describe('Phase 5.2 — startup reconciliation', () => {
       }],
     } as any);
 
-    // Run reconciliation logic directly (mirrors useStartupReconciliation body)
-    const acct = await fetchAccountState('0xTEST');
-    if (acct) {
-      for (const hlPos of acct.positions) {
-        const coin = hlPos.position.coin;
-        const szi  = parseFloat(hlPos.position.szi ?? '0');
-        const local = usePositionStore.getState().positions.find(p => p.symbol === coin);
-        if (local && szi !== 0) {
-          const cumFunding = parseFloat(hlPos.position.cumFunding?.sinceOpen ?? '0');
-          const entryPx    = parseFloat(hlPos.position.entryPx ?? '0');
-          usePositionStore.getState().updatePosition(local.id, {
-            fundingEarned: isFinite(cumFunding) ? cumFunding : local.fundingEarned,
-            entryPrice:    isFinite(entryPx) && entryPx > 0 ? entryPx : local.entryPrice,
-          });
-        }
-      }
-    }
+    await reconcileWithVenue('0xTEST');
 
     const updated = usePositionStore.getState().positions.find(p => p.id === id);
-    expect(updated!.fundingEarned).toBe(3.75);
+    expect(updated!.fundingEarned).toBe(fundingEarnedFromCumFunding('3.75'));   // sign via the one adapter
     expect(updated!.entryPrice).toBe(2000);
   });
 
@@ -160,65 +146,23 @@ describe('Phase 5.2 — startup reconciliation', () => {
       }],
     } as any);
 
-    // Simulate reconcile: adopt orphan-on-HL
-    const acct = await fetchAccountState('0xTEST');
-    if (acct) {
-      for (const hlPos of acct.positions) {
-        const coin = hlPos.position.coin;
-        const szi  = parseFloat(hlPos.position.szi ?? '0');
-        if (szi === 0) continue;
-        const local = usePositionStore.getState().positions.find(p => p.symbol === coin);
-        if (!local) {
-          const entryPx    = parseFloat(hlPos.position.entryPx ?? '0');
-          const cumFunding = parseFloat(hlPos.position.cumFunding?.sinceOpen ?? '0');
-          usePositionStore.getState().openPosition({
-            symbol: coin, entryTime: Date.now(), entryPrice: entryPx, entryRate: 0,
-            notional: Math.abs(szi) * entryPx, fundingEarned: cumFunding,
-            feesPaid: 0, currentPrice: entryPx, currentRate: 0, hedgeDrift: 0, hoursHeld: 0,
-          });
-        }
-      }
-    }
+    await reconcileWithVenue('0xTEST');
 
     const positions = usePositionStore.getState().positions;
     expect(positions).toHaveLength(1);
     expect(positions[0].symbol).toBe('SOL');
-    expect(positions[0].fundingEarned).toBe(0.80);
+    expect(positions[0].fundingEarned).toBe(fundingEarnedFromCumFunding('0.80'));
     expect(positions[0].notional).toBe(1500); // 10 * 150
   });
 
-  it('ORPHAN-LOCAL: local position absent from HL gets closed', async () => {
+  it('ORPHAN-LOCAL: tracked position with no perp on HL is kept and marked UNHEDGED (its spot may remain)', async () => {
     const { fetchAccountState } = await import('@osprey/engine');
-
-    // Local position that no longer exists on HL
     usePositionStore.getState().openPosition(makePosition('DOGE', 1.00));
-    expect(usePositionStore.getState().positions).toHaveLength(1);
+    vi.mocked(fetchAccountState).mockResolvedValue({ balance: 10000, marginBuffer: 100, positions: [] } as any);
 
-    // HL returns empty positions
-    vi.mocked(fetchAccountState).mockResolvedValue({
-      balance: 10000, marginBuffer: 100,
-      positions: [],
-    } as any);
+    await reconcileWithVenue('0xTEST');
 
-    // Simulate orphan-local cleanup
-    const acct = await fetchAccountState('0xTEST');
-    if (acct) {
-      const hlCoins = new Set(
-        acct.positions
-          .filter((p: any) => parseFloat(p.position.szi ?? '0') !== 0)
-          .map((p: any) => p.position.coin)
-      );
-      const localPositions = usePositionStore.getState().positions;
-      for (const local of localPositions) {
-        if (!hlCoins.has(local.symbol)) {
-          usePositionStore.getState().closePosition(local.id);
-        }
-      }
-    }
-
-    // Position should be moved to trades (closePosition adds to trade history)
-    expect(usePositionStore.getState().positions).toHaveLength(0);
-    expect(usePositionStore.getState().trades).toHaveLength(1);
-    expect(usePositionStore.getState().trades[0].symbol).toBe('DOGE');
+    // The harvest cycle sells any leftover hedge, then drops it (see execution.test.ts).
+    expect(usePositionStore.getState().positions).toMatchObject([{ symbol: 'DOGE', status: 'UNHEDGED' }]);
   });
 });

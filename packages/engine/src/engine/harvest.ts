@@ -54,6 +54,11 @@ export function runHarvestCycle(
   highWaterMark:        number,
   accountMarginBuffer?: number,   // % of account equity available; from HL API
   roundTripFees?:       number,   // sum of all 4 leg fee fractions
+  /**
+   * Which symbols may be entered or rotated into. In hl_spot mode pass
+   * hasSpotHedge: a perp with no spot market can only be held naked.
+   */
+  canEnter:             (symbol: string) => boolean = () => true,
 ): HarvestDecision {
   const actions:  HarvestAction[]               = [];
   const logLines: Omit<HarvestLogEntry, 'id'>[] = [];
@@ -81,7 +86,7 @@ export function runHarvestCycle(
 
   // ── 5. Rotations — allowed even when circuit is tripped ─────────────────────
   if (config.rotationEnabled) {
-    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0);
+    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0, canEnter);
   }
 
   // ── 6. New entries — blocked when circuit is tripped ────────────────────────
@@ -89,7 +94,7 @@ export function runHarvestCycle(
   const slotsAvailable = config.maxPositions - positions.length;
 
   if (!circuitTripped && slotsAvailable > 0) {
-    checkEntries(pairs, activeSymbols, slotsAvailable, config, actions, log, accountMarginBuffer);
+    checkEntries(pairs.filter(p => canEnter(p.symbol)), activeSymbols, slotsAvailable, config, actions, log, accountMarginBuffer);
   } else if (circuitTripped) {
     log('INFO', '', `Circuit breaker active — entries blocked. Drawdown exceeds ${config.maxDrawdownPct}% from peak.`);
   } else {
@@ -220,10 +225,11 @@ function checkRotations(
   actions:       HarvestAction[],
   log:           LogFn,
   roundTripFees: number,   // full round-trip fee fraction — see CALC_AUDIT.md §4.1
+  canEnter:      (symbol: string) => boolean,
 ) {
   const heldSymbols = new Set(positions.map(p => p.symbol));
   const bestPair = [...pairs]
-    .filter(p => !heldSymbols.has(p.symbol) && p.openInterest >= config.minOI && p.currentRate >= 0)
+    .filter(p => !heldSymbols.has(p.symbol) && canEnter(p.symbol) && p.openInterest >= config.minOI && p.currentRate >= 0)
     .sort((a, b) => b.currentRate - a.currentRate)[0];
 
   if (!bestPair) return;

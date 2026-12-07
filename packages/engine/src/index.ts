@@ -14,6 +14,7 @@ export * from './engine/portfolio';
 
 export * from './api/hyperliquid';
 export * from './api/marketMetadata';
+export * from './api/funding';
 export * from './api/fees';
 
 export * from './signing';
