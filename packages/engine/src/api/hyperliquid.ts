@@ -2,6 +2,10 @@ import { HL_REST_URL } from '../utils/constants';
 import type { FundingRate, FundingEvent, Candle } from '../types/funding';
 import { classifyRate } from '../utils/rateColor';
 import { classifyPairCategory } from '../utils/constants';
+import {
+  buildPerpMarkets, buildSpotMarkets, buildHedgeMap, formatPx, formatSz, roundSz, NonceSource,
+  type PerpMarket, type SpotMarket, type RawPerpAsset, type RawSpotMeta, type RoundMode,
+} from './marketMetadata';
 
 // ── N-01: AbortController + timeout wrapper ───────────────────────────────────
 // Every HL fetch goes through this helper so stalled requests don't block cycles.
@@ -18,54 +22,93 @@ function fetchWithTimeout(
   return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-// ── Coin → asset index + szDecimals cache ────────────────────────────────────
-// HL requires a numeric asset index in every order, not a symbol string.
-// szDecimals is per-asset and controls how many decimal places are valid for
-// the size field — using more decimals than szDecimals causes order rejection.
-// Both caches are populated on the first fetchFundingRates() call and reused.
-const _coinIndexCache:     Map<string, number> = new Map();
-const _coinSzDecimals:     Map<string, number> = new Map();
+// ── Market metadata + nonces, held by a client instance ──────────────────────
+// HL orders need a numeric asset id and must respect per-market tick/lot
+// rules. Metadata is loaded lazily and kept per client instance, not in
+// module-level caches; the exported functions use a default instance.
+
+export class HyperliquidClient {
+  private perps = new Map<string, PerpMarket>();
+  private spots: Map<string, SpotMarket> | null = null;
+  private hedges: Map<string, SpotMarket> | null = null;
+  readonly nonces = new NonceSource();
+
+  /** Called with meta.universe whenever perp metadata is fetched. */
+  ingestPerpUniverse(universe: RawPerpAsset[]): void {
+    this.perps = buildPerpMarkets(universe);
+    this.hedges = null;
+  }
+
+  perpMarketCached(coin: string): PerpMarket | undefined {
+    return this.perps.get(coin.toUpperCase());
+  }
+
+  async perpMarket(coin: string): Promise<PerpMarket> {
+    let m = this.perpMarketCached(coin);
+    if (!m) { await fetchFundingRates(this); m = this.perpMarketCached(coin); }
+    if (!m) throw new Error(`Unknown coin: ${coin}. Not listed on Hyperliquid.`);
+    return m;
+  }
+
+  private async loadSpot(): Promise<void> {
+    const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'spotMeta' }),
+    });
+    if (!res.ok) throw new Error(`spotMeta fetch failed: HTTP ${res.status}`);
+    const meta = await res.json() as RawSpotMeta;
+    this.spots = buildSpotMarkets({ tokens: meta.tokens ?? [], universe: meta.universe ?? [] });
+    this.hedges = null;
+  }
+
+  private async hedgeMap(): Promise<Map<string, SpotMarket>> {
+    if (this.perps.size === 0) await fetchFundingRates(this);
+    if (!this.spots) await this.loadSpot();
+    if (!this.hedges) this.hedges = buildHedgeMap(this.perps, this.spots!);
+    return this.hedges;
+  }
+
+  /**
+   * Spot market for a perp symbol's hedge (ETH → UETH pair "@n"), or for a
+   * spot pair given by its own name ("PURR/USDC", "@2").
+   */
+  async spotMarket(coin: string): Promise<SpotMarket> {
+    const key = coin.toUpperCase();
+    const hedge = (await this.hedgeMap()).get(key) ?? this.spots!.get(key);
+    if (!hedge) throw new Error(`No Hyperliquid spot market for ${coin}`);
+    return hedge;
+  }
+
+  /** True when the perp has a USDC-quoted spot market for its hedge token. */
+  async hasSpotHedge(coin: string): Promise<boolean> {
+    return (await this.hedgeMap()).has(coin.toUpperCase());
+  }
+
+  /**
+   * Round a hedge quantity DOWN to the coarser of the perp and spot lots, so
+   * both legs are sent the identical size.
+   */
+  async roundHedgeSize(coin: string, sz: number): Promise<number> {
+    const perp = await this.perpMarket(coin);
+    const spot = (await this.hedgeMap()).get(coin.toUpperCase());
+    return roundSz(sz, Math.min(perp.szDecimals, spot?.szDecimals ?? perp.szDecimals));
+  }
+}
+
+let defaultClient = new HyperliquidClient();
+export function getHyperliquidClient(): HyperliquidClient { return defaultClient; }
+/** Drop all cached metadata and nonce state (tests, network switch). */
+export function resetHyperliquidClient(): HyperliquidClient {
+  defaultClient = new HyperliquidClient();
+  return defaultClient;
+}
 
 export function getCoinIndex(coin: string): number | null {
-  const idx = _coinIndexCache.get(coin.toUpperCase());
-  return idx !== undefined ? idx : null;
+  return defaultClient.perpMarketCached(coin)?.asset ?? null;
 }
-
-/** Returns the number of decimal places HL accepts for this coin's size field. */
-function getCoinSzDecimals(coin: string): number {
-  return _coinSzDecimals.get(coin.toUpperCase()) ?? 4; // safe fallback
-}
-
-/**
- * Format a number to exactly szDecimals decimal places, then strip
- * trailing zeros so HL's matching engine sees a clean number string.
- * e.g. formatSz(0.001000, 4) → "0.001"
- *      formatSz(1.5,     0) → "2"  (rounds to integer for 0-decimal assets)
- */
-function formatSz(value: number, szDecimals: number): string {
-  return value.toFixed(szDecimals).replace(/\.?0+$/, '') || '0';
-}
-
-/**
- * Format a price string. HL accepts up to 6 significant figures for price
- * (not decimal places — significant figures). We use toPrecision(6) and strip
- * trailing zeros, which matches what the HL SDK does internally.
- */
-function formatPx(value: number): string {
-  // Use 6 significant figures (HL's internal limit), not 6 decimal places.
-  // toFixed(6) breaks for large prices like BTC: "67234.123456" has 11 sig figs.
-  const s = parseFloat(value.toPrecision(6)).toString();
-  return s;
-}
-
-async function ensureCoinIndex(coin: string): Promise<number> {
-  const cached = _coinIndexCache.get(coin.toUpperCase());
-  if (cached !== undefined) return cached;
-  await fetchFundingRates();
-  const idx = _coinIndexCache.get(coin.toUpperCase());
-  if (idx === undefined) throw new Error(`Unknown coin: ${coin}. Not listed on Hyperliquid.`);
-  return idx;
-}
+export function hasSpotHedge(coin: string): Promise<boolean> { return defaultClient.hasSpotHedge(coin); }
+export function roundHedgeSize(coin: string, sz: number): Promise<number> { return defaultClient.roundHedgeSize(coin, sz); }
 
 // ── Types for raw HL API responses ───────────────────────────────────────────
 interface HLAsset {
@@ -90,7 +133,7 @@ interface HLAssetCtx {
 
 // ── Live rates ───────────────────────────────────────────────────────────────
 
-export async function fetchFundingRates(): Promise<FundingRate[]> {
+export async function fetchFundingRates(client: HyperliquidClient = defaultClient): Promise<FundingRate[]> {
   const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -113,10 +156,7 @@ export async function fetchFundingRates(): Promise<FundingRate[]> {
     throw new Error('Hyperliquid API: universe or assetCtxs missing');
   }
 
-  meta.universe.forEach((asset, i) => {
-    _coinIndexCache.set(asset.name.toUpperCase(), i);
-    _coinSzDecimals.set(asset.name.toUpperCase(), asset.szDecimals);
-  });
+  client.ingestPerpUniverse(meta.universe);
 
   return meta.universe.map((asset, i): FundingRate => {
     const ctx = assetCtxs[i];
@@ -358,7 +398,9 @@ export type OrderTif = 'Ioc' | 'Gtc' | 'Alo';
 // The call site (harvestStore) builds the Signer via buildSigner() and
 // passes it directly, so placeMarketOrder has no dependency on BrowserProvider
 // or raw private keys.  This also makes unit tests trivially mockable.
-export async function placeMarketOrder(params: {
+type OrderResult = { success: boolean; orderId?: string; error?: string; filledAsMaker?: boolean };
+
+interface OrderParams {
   coin:     string;
   isBuy:    boolean;
   sz:       number;
@@ -366,83 +408,78 @@ export async function placeMarketOrder(params: {
   address:  string;
   signer:   import('ethers').Signer;
   /**
-   * Time-in-force for the order.
-   * Defaults to 'Alo' (post-only maker, 0.010% fee) to minimise costs.
-   * Use 'Ioc' only for time-critical exits where immediate fill matters
-   * more than the 2.5 bps fee difference.
+   * Time-in-force. Defaults to 'Alo' (post-only maker). Use 'Ioc' when an
+   * immediate fill matters more than the maker/taker fee difference.
    */
   tif?:     OrderTif;
-}): Promise<{ success: boolean; orderId?: string; error?: string; filledAsMaker?: boolean }> {
+  /**
+   * How to snap px to a valid tick. Default 'nearest'. Pass 'up' for a buy /
+   * 'down' for a sell that must stay at least as aggressive as px.
+   */
+  pxRound?: RoundMode;
+}
+
+/** Sign and send one limit order. Size is rounded DOWN to the lot. */
+async function postOrder(
+  market: { asset: number; szDecimals: number; isSpot: boolean },
+  params: OrderParams,
+): Promise<OrderResult> {
+  if (!params.px || !isFinite(params.px) || params.px <= 0) {
+    return { success: false, error: `Invalid price: ${params.px}` };
+  }
+  if (!params.sz || !isFinite(params.sz) || params.sz <= 0) {
+    return { success: false, error: `Invalid size: ${params.sz}` };
+  }
+  const s = formatSz(params.sz, market.szDecimals);
+  if (parseFloat(s) <= 0) {
+    return { success: false, error: `Size ${params.sz} is below the lot size (${market.szDecimals} decimals)` };
+  }
+
+  const action = {
+    type: 'order',
+    orders: [{
+      a: market.asset,
+      b: params.isBuy,
+      p: formatPx(params.px, market.szDecimals, market.isSpot, params.pxRound),
+      s,
+      r: false,
+      t: { limit: { tif: params.tif ?? 'Alo' } },
+    }],
+    grouping: 'na',
+  };
+
+  const signerAddress = await params.signer.getAddress();
+  const nonce = defaultClient.nonces.next(signerAddress);
+  const { r, s: sigS, v } = await signHyperliquidAction(params.signer, action, nonce, null);
+
+  const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, nonce, signature: { r, s: sigS, v }, vaultAddress: null }),
+  });
+  if (!res.ok) return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
+
+  const data = await res.json();
+  if (data.status === 'ok') {
+    const status = data.response?.data?.statuses?.[0];
+    // e.g. Alo rejected because it would cross; surfaced so callers can react.
+    if (status?.error) return { success: false, error: status.error };
+    const orderId       = (status?.resting?.oid ?? status?.filled?.oid)?.toString();
+    const filledAsMaker = !!status?.resting;   // resting = posted on book = maker fee
+    return { success: true, orderId, filledAsMaker };
+  }
+  return {
+    success: false,
+    error: data.response?.data?.statuses?.[0]?.error ?? data.error ?? (typeof data.response === 'string' ? data.response : JSON.stringify(data)),
+  };
+}
+
+// The signer is passed in by the caller (harvestStore builds it), so this
+// module has no dependency on BrowserProvider or raw private keys.
+export async function placeMarketOrder(params: OrderParams): Promise<OrderResult> {
   try {
-    if (!params.px || !isFinite(params.px) || params.px <= 0) {
-      return { success: false, error: `Invalid price: ${params.px}` };
-    }
-    if (!params.sz || !isFinite(params.sz) || params.sz <= 0) {
-      return { success: false, error: `Invalid size: ${params.sz}` };
-    }
-
-    // ── Fee-minimising default: post-only maker ──────────────────────────────
-    const tif: OrderTif = params.tif ?? 'Alo';
-
-    const assetIndex = await ensureCoinIndex(params.coin);
-    const szDecimals  = getCoinSzDecimals(params.coin);
-    const signer = params.signer;
-    const nonce  = Date.now();
-
-    // Use per-asset szDecimals for size (from HL universe metadata).
-    // Use 6 significant figures for price (HL's internal limit).
-    // Both helpers strip trailing zeros to match HL's canonical format.
-    const action = {
-      type: 'order',
-      orders: [{
-        a: assetIndex,
-        b: params.isBuy,
-        p: formatPx(params.px),
-        s: formatSz(params.sz, szDecimals),
-        r: false,
-        t: { limit: { tif } },
-      }],
-      grouping: 'na',
-    };
-
-    const { r, s, v } = await signHyperliquidAction(signer, action, nonce, null);
-
-    const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`,  {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action,
-        nonce,
-        signature: { r, s, v },
-        vaultAddress: null,
-      }),
-    });
-
-    if (!res.ok) {
-      return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
-    }
-
-    const data = await res.json();
-    if (data.status === 'ok') {
-      const status = data.response?.data?.statuses?.[0];
-
-      // Alo orders rejected by the matching engine include a status.error.
-      // Surface this so callers can decide whether to retry with Ioc.
-      if (status?.error) {
-        return { success: false, error: status.error };
-      }
-
-      const orderId       = (status?.resting?.oid ?? status?.filled?.oid)?.toString();
-      const filledAsMaker = !!status?.resting;   // resting = posted on book = maker fee
-      return { success: true, orderId, filledAsMaker };
-    }
-
-    const errMsg =
-      data.response?.data?.statuses?.[0]?.error ??
-      data.error ??
-      JSON.stringify(data);
-    return { success: false, error: errMsg };
-
+    const m = await defaultClient.perpMarket(params.coin);
+    return await postOrder({ asset: m.asset, szDecimals: m.szDecimals, isSpot: false }, params);
   } catch (e: unknown) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -460,11 +497,13 @@ export async function cancelOrder(params: {
   signer:  import('ethers').Signer;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const assetIndex = await ensureCoinIndex(params.coin);
+    const assetIndex = params.coin.includes('/') || params.coin.startsWith('@')
+      ? (await defaultClient.spotMarket(params.coin)).asset
+      : (await defaultClient.perpMarket(params.coin)).asset;
     const oid = typeof params.orderId === 'string'
       ? parseInt(params.orderId, 10)
       : params.orderId;
-    const nonce  = Date.now();
+    const nonce  = defaultClient.nonces.next(await params.signer.getAddress());
 
     const action = {
       type: 'cancel',
@@ -528,95 +567,15 @@ export async function fetchOpenOrders(address: string): Promise<HLOpenOrder[] | 
   }
 }
 
-// ── Spot token index cache ────────────────────────────────────────────────────
-// Phase 6.1 / P0-02 / F-01
-// See: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint
-// Checked: 2026-06-15. Spot assets use asset = 10000 + spotMeta.universe[index].
-// This is a SEPARATE index space from the perp universe — getCoinIndex() is NOT reusable.
-const _spotIndexCache: Map<string, number> = new Map();
-
-async function ensureSpotTokenIndex(coin: string): Promise<number> {
-  const key = coin.toUpperCase();
-  const cached = _spotIndexCache.get(key);
-  if (cached !== undefined) return cached;
-
-  const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'spotMeta' }),
-  });
-  if (!res.ok) throw new Error(`spotMeta fetch failed: HTTP ${res.status}`);
-  const meta = await res.json();
-
-  // spotMeta.universe is an array of token objects: { name, tokens, ... }
-  // asset index = 10000 + position in universe array
-  const universe: Array<{ name: string; tokens: number[] }> = meta.universe ?? [];
-  universe.forEach((pair, i) => {
-    // Map each universe entry by its name (e.g. "PURR/USDC" → 10000+0)
-    // Also map the base token name for convenience (e.g. "PURR" → 10000+0)
-    _spotIndexCache.set(pair.name.toUpperCase(), 10000 + i);
-    const baseName = pair.name.split('/')[0];
-    if (baseName) _spotIndexCache.set(baseName.toUpperCase(), 10000 + i);
-  });
-
-  const result = _spotIndexCache.get(key);
-  if (result === undefined) throw new Error(`Spot token not found in spotMeta: ${coin}`);
-  return result;
-}
-
 // ── placeSpotOrder ────────────────────────────────────────────────────────────
-// Phase 6.1 / P0-02 / F-01
-// Uses same /exchange endpoint and type:'order' action as placeMarketOrder.
-// The only difference is a = 10000 + spotIndex instead of perpIndex.
+// Same /exchange order action as perps, with asset = 10000 + spotMeta pair
+// index. `coin` is a perp symbol (ETH → its hedge pair, e.g. UETH "@2") or a
+// spot pair name. Size uses the spot base token's szDecimals.
 // See: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint
-// Checked: 2026-06-15.
-export async function placeSpotOrder(params: {
-  coin:    string;
-  isBuy:   boolean;
-  sz:      number;
-  px:      number;
-  address: string;
-  signer:  import('ethers').Signer;
-  tif?:    OrderTif;
-}): Promise<{ success: boolean; orderId?: string; error?: string; filledAsMaker?: boolean }> {
+export async function placeSpotOrder(params: OrderParams): Promise<OrderResult> {
   try {
-    const tokenIndex = await ensureSpotTokenIndex(params.coin);
-    const tif: OrderTif = params.tif ?? 'Alo';
-    const szDecimals    = getCoinSzDecimals(params.coin);
-    const nonce         = Date.now();
-
-    const action = {
-      type: 'order',
-      orders: [{
-        a: tokenIndex,
-        b: params.isBuy,
-        p: formatPx(params.px),
-        s: formatSz(params.sz, szDecimals),
-        r: false,
-        t: { limit: { tif } },
-      }],
-      grouping: 'na',
-    };
-
-    const { r, s, v } = await signHyperliquidAction(params.signer, action, nonce, null);
-
-    const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`,  {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, nonce, signature: { r, s, v }, vaultAddress: null }),
-    });
-
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
-
-    const data = await res.json();
-    if (data.status === 'ok') {
-      const status      = data.response?.data?.statuses?.[0];
-      if (status?.error) return { success: false, error: status.error };
-      const orderId     = (status?.resting?.oid ?? status?.filled?.oid)?.toString();
-      const filledAsMaker = !!status?.resting;
-      return { success: true, orderId, filledAsMaker };
-    }
-    return { success: false, error: data.response?.data?.statuses?.[0]?.error ?? data.error ?? JSON.stringify(data) };
+    const m = await defaultClient.spotMarket(params.coin);
+    return await postOrder({ asset: m.asset, szDecimals: m.szDecimals, isSpot: true }, params);
   } catch (e: unknown) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
   }

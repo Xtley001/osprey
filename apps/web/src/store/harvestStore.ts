@@ -20,6 +20,7 @@ import {
   fetchOpenOrders,
   placeMarketOrder,
   placeSpotOrder,
+  roundHedgeSize,
   cancelOrder,
 } from '@osprey/engine';
 import { useScannerStore } from './scannerStore';
@@ -418,7 +419,8 @@ export const useHarvestStore = create<HarvestStore>()(
           const spotEntryFee   = spotNotional * fees.spotMaker;
           const totalEntryFees = perpEntryFee + spotEntryFee;
 
-          const coinSz  = parseFloat((perpNotional / pair.price).toFixed(4));
+          // Both legs are rounded DOWN to the coarser of the perp/spot lot so they match.
+          const coinSz  = await roundHedgeSize(action.symbol, perpNotional / pair.price);
           const makerPx = pair.price * 0.9995;
 
           // ── Leg 1: Short perp ──────────────────────────────────────────────
@@ -463,7 +465,7 @@ export const useHarvestStore = create<HarvestStore>()(
           // ── Leg 2: Spot hedge ─────────────────────────────────────────────
           if (config.hedgeMode === 'hl_spot') {
             // Phase 6.1 / P0-02 / F-01: place real spot order automatically
-            const spotCoinSz = parseFloat((spotNotional / pair.price).toFixed(4));
+            const spotCoinSz = await roundHedgeSize(action.symbol, spotNotional / pair.price);
             const spotResult = await placeSpotOrder({
               coin: action.symbol, isBuy: true,   // long spot to offset short perp
               sz: spotCoinSz, px: pair.price * 1.0005,
@@ -605,7 +607,7 @@ export const useHarvestStore = create<HarvestStore>()(
 
           const perpNotional   = rotateAlloc.perpNotional;
           const totalEntryFees = perpNotional * (fees.perpMaker + fees.spotMaker);
-          const coinSz  = parseFloat((perpNotional / newPair.price).toFixed(4));
+          const coinSz  = await roundHedgeSize(action.toSymbol, perpNotional / newPair.price);
 
           let result = await placeMarketOrder({
             coin: action.toSymbol, isBuy: false, sz: coinSz, px: newPair.price * 0.9995,

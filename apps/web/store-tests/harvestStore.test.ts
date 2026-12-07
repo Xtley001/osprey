@@ -12,6 +12,8 @@ import { useScannerStore } from '../src/store/scannerStore';
 // come through unmocked via importOriginal so the real engine logic still runs.
 vi.mock('@osprey/engine', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@osprey/engine')>()),
+  // Rounding is covered by engine property tests; sizes pass through here.
+  roundHedgeSize:    vi.fn(async (_coin: string, sz: number) => sz),
   placeMarketOrder:  vi.fn(),
   fetchAccountState: vi.fn(),
   fetchFundingRates: vi.fn().mockResolvedValue([]),
