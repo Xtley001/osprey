@@ -175,7 +175,7 @@ const PairDetail: React.FC = () => {
 
   return !symbol ? null : (
     <div className="fade-in" style={{ paddingTop: 'var(--sp-4)', maxWidth: 1000, margin: '0 auto' }}>
-      <button className="btn btn-ghost btn-sm" style={{ marginBottom: 'var(--sp-4)' }} onClick={() => navigate('/app')}>
+      <button className="btn btn-ghost btn-sm" style={{ marginBottom: 'var(--sp-4)' }} onClick={() => navigate('/app/scanner')}>
         <ArrowLeft size={14} /> Back to Scanner
       </button>
 

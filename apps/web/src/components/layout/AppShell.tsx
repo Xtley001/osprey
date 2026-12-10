@@ -4,7 +4,6 @@ import Sidebar from './Sidebar';
 import TopBar from './TopBar';
 import { NAV_ITEMS } from './nav';
 import { ToastContainer } from '../shared/Toast';
-import HarvestService from '../../engine/HarvestService';
 import { usePWA } from '../../hooks/usePWA';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { toast } from '../shared/Toast';
@@ -74,7 +73,6 @@ const AppShell: React.FC = () => {
       display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg-page)',
       paddingBottom: isMobile ? 64 : 0,
     }}>
-      <HarvestService />
       <ToastContainer />
 
       {/* SW update prompt — opt-in, top-center, non-blocking */}

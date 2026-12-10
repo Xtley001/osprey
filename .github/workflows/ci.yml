@@ -28,6 +28,14 @@ jobs:
 
       - name: Production build
         run: npm run build
+      - name: Smoke test runner image
+        run: |
+          docker build -t osprey-runner .
+          docker run -d --name osprey -p 127.0.0.1:8787:8787 -e OSPREY_API_KEY=ci-smoke osprey-runner
+          curl --fail --retry 20 --retry-all-errors --retry-delay 1 http://localhost:8787/v1/health || { docker logs osprey; exit 1; }
+          curl --fail http://localhost:8787/app | grep -q 'id="root"'
+          curl --fail -H 'X-API-Key: ci-smoke' http://localhost:8787/v1/engine/status | jq -e '.mode == "paper"'
+          docker stop osprey
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

@@ -1,5 +1,5 @@
 /**
- * HarvestService — mounts once in AppShell.
+ * HarvestService runs while the attended browser page is open.
  * Hooks into the rate poll cycle: every time scanner gets new data,
  * triggers a harvest cycle. Renders nothing — pure side-effect service component.
  *
@@ -27,7 +27,8 @@ const HarvestService: React.FC = () => {
   // ── Run once immediately when engine is enabled ─────────────────────────────
   useEffect(() => {
     if (enabled && useScannerStore.getState().pairs.length > 0) {
-      setTimeout(() => useHarvestStore.getState().runCycle(), 300);
+      const timer = setTimeout(() => useHarvestStore.getState().runCycle(), 300);
+      return () => clearTimeout(timer);
     }
   }, [enabled]);
 

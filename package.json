@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "osprey": "node packages/server/bin/osprey.mjs",
     "dev": "npm run dev --workspace=apps/web",
     "build": "npm run build --workspace=apps/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
