@@ -2,7 +2,7 @@ import { fetchCandles, type Candle } from '@osprey/engine';
 import type { FakeHyperliquid } from '@osprey/engine/src/testing/fakeHyperliquid';
 
 const HOUR = 3600000;
-const history = new Map<string, { day: number; rise: number }>();
+const DAY = 24 * HOUR;
 
 // Conservative high/low range over overlapping outage windows. Include
 // intrabar excursions since a close-to-close return can miss liquidation.
@@ -20,17 +20,65 @@ export function worstRise(candles: Candle[], hours: number): number | undefined 
   return worst;
 }
 
-export async function outageMove(coin: string, hours: number) {
-  const day = Math.floor(Date.now() / (24 * HOUR));
-  const key = coin + '/' + hours;
-  const saved = history.get(key);
-  if (saved?.day === day) return saved.rise;
-  const end = day * 24 * HOUR;
-  const candles = await fetchCandles(coin, undefined, end - 30 * 24 * HOUR, end - 1);
+export type RiseFetcher = (coin: string, hours: number, day: number) => Promise<number | undefined>;
+
+/** Worst outage-window rise over the 30 complete UTC days before `day`. */
+export const fetchOutageRise: RiseFetcher = async (coin, hours, day) => {
+  const end = day * DAY;
+  const candles = await fetchCandles(coin, undefined, end - 30 * DAY, end - 1);
   if (!candles.length || candles.at(-1)!.timestamp !== end - HOUR) return;
-  const rise = worstRise(candles, hours);
-  if (rise !== undefined) history.set(key, { day, rise });
-  return rise;
+  return worstRise(candles, hours);
+};
+
+/**
+ * Outage moves are read from cache and never block a market cycle. Missing or
+ * expired coins refresh in the background with bounded concurrency. A coin
+ * that fails, or has too little history, is retried only after a backoff, so a
+ * new listing cannot trigger a candle request on every 30-second poll.
+ * Yesterday's value stays usable while today's refresh runs, so the UTC day
+ * roll does not pause entries.
+ */
+export class OutageCache {
+  private readonly saved = new Map<string, { day: number; rise: number }>();
+  private readonly retryAt = new Map<string, number>();
+  private running: Promise<void> | undefined;
+
+  constructor(readonly hours: number, private readonly fetchRise: RiseFetcher = fetchOutageRise,
+    private readonly concurrency = 4, private readonly backoffMs = HOUR) {}
+
+  moves(coins: string[], now = Date.now()): Record<string, number> {
+    const day = Math.floor(now / DAY);
+    const out: Record<string, number> = {};
+    const due: string[] = [];
+    for (const coin of coins) {
+      const saved = this.saved.get(coin);
+      if (saved && saved.day >= day - 1) out[coin] = saved.rise;
+      if (saved?.day !== day && (this.retryAt.get(coin) ?? 0) <= now) due.push(coin);
+    }
+    if (due.length && !this.running)
+      this.running = this.refresh(due, day, now).finally(() => { this.running = undefined; });
+    return out;
+  }
+
+  /** Resolves when the in-flight background refresh, if any, has finished. */
+  settled() { return this.running ?? Promise.resolve(); }
+
+  private async refresh(coins: string[], day: number, now: number) {
+    const queue = [...coins];
+    const worker = async () => {
+      for (let coin = queue.shift(); coin !== undefined; coin = queue.shift()) {
+        try {
+          const rise = await this.fetchRise(coin, this.hours, day);
+          if (rise === undefined) throw new Error('Insufficient history');
+          this.saved.set(coin, { day, rise });
+          this.retryAt.delete(coin);
+        } catch {
+          this.retryAt.set(coin, now + this.backoffMs);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(this.concurrency, queue.length) }, worker));
+  }
 }
 
 export function outageCapacity(venue: FakeHyperliquid, moves: Record<string, number>, coin: string) {

@@ -28,9 +28,9 @@ Use Node 26. Open `http://127.0.0.1:8787/app` for the runner dashboard. The firs
 | Environment variable | Effect |
 |---|---|
 | `OSPREY_MISSED_CYCLES` | Heartbeat deadline in 30-second cycles, default 3 |
-| `OSPREY_DEADMAN_FLATTEN=true` | Attempt to close both paper legs at the last sampled books on timeout |
-| `OSPREY_WEBHOOK_URL` | Send each committed event as a JSON POST. Set on both worker and watchdog. Delivery is best effort with a five-second timeout. |
-| `OSPREY_OUTAGE_HOURS` | Outage horizon for entry sizing, default 24 hours. The runner uses the largest observed low-to-high move over this window in the previous 30 days of hourly candles, applies shocks across all open perps, and reserves maintenance margin. Missing history blocks new exposure. |
+| `OSPREY_DEADMAN_FLATTEN=true` | On timeout, load fresh prices and close both paper legs at them. If fresh prices are unavailable for any held coin, positions stay open and one `EXIT_FAILED` event is sent. It never closes at the last saved prices. |
+| `OSPREY_WEBHOOK_URL` | Send each committed event as a JSON POST. Set on both worker and watchdog. Events are stored in the state database with the state change and delivered in order, at least once. A failed POST (five-second timeout) is retried with backoff up to 15 minutes; `undeliveredEvents` in `/v1/engine/status` shows the backlog. Receivers should de-duplicate. |
+| `OSPREY_OUTAGE_HOURS` | Outage horizon for entry sizing, default 24 hours. The runner uses the largest observed low-to-high move over this window in the previous 30 days of hourly candles, applies shocks across all open perps, and reserves maintenance margin. Missing history blocks new exposure. History refreshes in the background and never delays a cycle; failures retry after an hour. |
 | `HOST`, `PORT`, `OSPREY_API_KEY` | Loopback port 8787 by default. Network binding requires a server API key. Enter that key in the dashboard or send it in the SDK's `X-API-Key` header. |
 
 Each simulated hour uses the observed funding sample at the hourly boundary. Multi-hour data gaps produce reconciliation events. The UTC daily audit checks perp and spot cash against funding, realized P&L, trades and fees. Events are available in structured stdout, the dashboard and the server-side `Runner` constructor's `onEvent` callback.

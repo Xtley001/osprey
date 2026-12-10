@@ -5,6 +5,7 @@ import fastifyStatic from '@fastify/static';
 import { RATE_POLL_INTERVAL } from '@osprey/engine';
 import { buildApp } from './app.js';
 import { marketFrame } from './paper.js';
+import { OutageCache } from './outage.js';
 import { Runner, type RunnerEvent } from './runner.js';
 
 export async function main(args: string[]) {
@@ -25,15 +26,17 @@ export async function main(args: string[]) {
   const hours = Number(process.env.OSPREY_OUTAGE_HOURS ?? 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > 360) throw new Error('OSPREY_OUTAGE_HOURS must be 1..360');
   mkdirSync(dirname(path), { recursive: true });
+  // Logged once when committed; the webhook is retried from the outbox until it accepts.
   const runner = new Runner(path, async (event: RunnerEvent) => {
-    console.log(JSON.stringify(event));
-    if (webhook) {
-      const response = await fetch(webhook, { method: 'POST', redirect: 'error',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(5000) });
-      if (!response.ok) throw new Error('Webhook rejected event');
-    }
-  }, Date.now(), true);
-  const watch = () => runner.watchdog(Date.now(), timeout, process.env.OSPREY_DEADMAN_FLATTEN === 'true');
+    if (!webhook) return;
+    const response = await fetch(webhook, { method: 'POST', redirect: 'error',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error('Webhook rejected event');
+  }, Date.now(), true, event => console.log(JSON.stringify(event)));
+  const outage = new OutageCache(hours);
+  let watching: Promise<void> | undefined;
+  const watch = () => watching ??= runner.watchdog(Date.now(), timeout, process.env.OSPREY_DEADMAN_FLATTEN === 'true',
+    () => marketFrame()).finally(() => { watching = undefined; });
   const app = command === 'run' ? await buildApp(runner) : null;
   if (app) {
     const root = fileURLToPath(new URL('../../../apps/web/dist/', import.meta.url));
@@ -49,9 +52,11 @@ export async function main(args: string[]) {
   const tick = () => {
     if (active) return;
     active = (async () => {
+      void runner.deliver().catch(report);
       if (guard) { await guard(runner, Date.now(), timeout); return; }
-      await watch();
-      if (app) await runner.cycle(() => marketFrame(hours));
+      // In `run` the watchdog has its own timer so a hung cycle cannot delay it.
+      if (app) await runner.cycle(() => marketFrame(outage));
+      else await watch();
     })().catch(report).finally(() => { active = undefined; });
   };
   tick();
@@ -61,7 +66,7 @@ export async function main(args: string[]) {
     clearInterval(timer);
     if (monitor) clearInterval(monitor);
     await app?.close();
-    await active;
+    await Promise.allSettled([active, watching, runner.deliver()]);
     runner.db.close();
   }
   process.once('SIGTERM', () => void stop());

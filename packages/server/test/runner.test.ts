@@ -27,15 +27,18 @@ it('reopens a durable paper account, settles once per hour, then exits both legs
   try {
     await runner.cycle(async () => frame(), start);
     expect(runner.status().positions[0].coinQty).toBe(0.25);
+    await runner.deliver();
     runner.db.close();
     runner = open();
     await runner.cycle(async () => frame(), start + 30000);
     expect(runner.status().positions[0].fundingEarned).toBe(0.5);
+    await runner.deliver();
     runner.db.close();
     runner = open();
     await runner.cycle(async () => frame(), start + 60000);
     expect(runner.status().positions[0].fundingEarned).toBe(0.5);
     await runner.cycle(async () => frame(-0.001), start + 90000);
+    await runner.deliver();
     expect(runner.status().positions).toEqual([]);
     const account = runner.read().state.account!;
     expect(account.perps).toEqual([]);
@@ -53,11 +56,11 @@ it('a separate watchdog flattens and fences an in-flight cycle, then requires ex
     await worker.cycle(async () => frame(), start);
     let release!: (value: MarketFrame) => void;
     const pending = worker.cycle(() => new Promise(r => { release = r; }), start + 30000);
-    await watcher.watchdog(start + 90000, 90000, true);
+    await watcher.watchdog(start + 90000, 90000, true, async () => frame());
     release(frame());
     expect(await pending).toBe(false);
     expect(worker.status()).toMatchObject({ running: false, missed: true, positions: [] });
-    await watcher.watchdog(start + 95000, 90000, true);
+    await watcher.watchdog(start + 95000, 90000, true, async () => frame());
     expect(worker.status().recentLog.filter(e => e.type === 'HEARTBEAT_MISSED')).toHaveLength(1);
     await worker.cycle(async () => frame(), start + 100000);
     expect(worker.status()).toMatchObject({ armed: false, running: false, missed: false, positions: [] });
