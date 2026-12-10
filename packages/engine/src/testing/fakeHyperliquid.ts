@@ -26,8 +26,7 @@
  *   - Liquidation is simplified: all perps closed at mark when account value
  *     falls below maintenance margin (half of initial margin at max leverage).
  *
- * This module is test-only. It is intentionally NOT exported from the
- * package entry point.
+ * The headless paper runner also uses this simulator for local fills.
  */
 
 export interface FakePerpConfig {
@@ -74,7 +73,7 @@ export interface FakeFill {
   fee: number; crossed: boolean; time: number; closedPnl: number; isSpot: boolean;
 }
 
-export interface FakeLiquidation { time: number; coins: string[]; accountValueBefore: number }
+export interface FakeLiquidation { time: number; coins: string[]; accountValueBefore: number; realizedPnl: number }
 
 export type FakeFault =
   | { kind: 'timeout' }
@@ -299,14 +298,15 @@ export class FakeHyperliquid {
     const av = this.accountValue();
     if (av >= this.maintenanceMargin()) return;
     const coins = [...this.perpPositions.keys()];
+    const realizedPnl = av - this.perpUsdc;
     for (const coin of coins) this.perpUsdc += this.unrealizedPnl(coin);
     this.perpPositions.clear();
-    this.liquidations.push({ time: Date.now(), coins, accountValueBefore: av });
+    this.liquidations.push({ time: Date.now(), coins, accountValueBefore: av, realizedPnl });
   }
 
   // ── Books ──────────────────────────────────────────────────────────────────
 
-  private bbo(asset: number): { bid: number; ask: number; depth: number } {
+  bbo(asset: number): { bid: number; ask: number; depth: number } {
     const m = this.market(asset);
     const mid    = m.isSpot ? m.spot!.mid : m.perp!.mark;
     const spread = (m.isSpot ? m.spot!.spreadBps : m.perp!.spreadBps) ?? 2;
@@ -409,7 +409,7 @@ export class FakeHyperliquid {
 
   // ── Order placement (wire) ─────────────────────────────────────────────────
 
-  private placeOrder(o: WireOrder): Record<string, unknown> {
+  placeOrder(o: WireOrder) {
     const m = this.market(o.a);
     const reject = (error: string) => {
       this.rejects.push({ coin: m.coin, error, time: Date.now() });
@@ -459,7 +459,7 @@ export class FakeHyperliquid {
     return { resting: { oid } };
   }
 
-  private cancel(a: number, oid: number): unknown {
+  cancel(a: number, oid: number): unknown {
     const o = this.resting.get(oid);
     if (!o || o.asset !== a) return { error: 'Order was never placed, already canceled, or filled.' };
     this.resting.delete(oid);

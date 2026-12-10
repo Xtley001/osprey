@@ -1,4 +1,5 @@
 node_modules
+.osprey/
 dist
 coverage
 .env

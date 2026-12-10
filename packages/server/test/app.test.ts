@@ -20,6 +20,19 @@ describe('server smoke tests', () => {
     expect(res.json().config).toHaveProperty('maxPositions');
   });
 
+  it('requires the configured server key on runner reads and writes', async () => {
+    const previous = process.env.OSPREY_API_KEY;
+    process.env.OSPREY_API_KEY = 'integration-test';
+    try {
+      expect((await app.inject('/v1/engine/status')).statusCode).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/v1/engine/disable' })).statusCode).toBe(401);
+      expect((await app.inject({ url: '/v1/engine/status', headers: { 'x-api-key': 'integration-test' } })).statusCode).toBe(200);
+    } finally {
+      if (previous === undefined) delete process.env.OSPREY_API_KEY;
+      else process.env.OSPREY_API_KEY = previous;
+    }
+  });
+
   it('POST /v1/engine/enable without arming first returns 409', async () => {
     const res = await app.inject({ method: 'POST', url: '/v1/engine/enable' });
     expect(res.statusCode).toBe(409);

@@ -17,6 +17,7 @@ const SPOT_MAX_DECIMALS = 8;
 const MAX_SIG_FIGS = 5;
 
 export interface PerpMarket {
+  maxLeverage?: number;
   coin:       string;
   asset:      number;
   szDecimals: number;
@@ -43,7 +44,7 @@ export const HEDGE_TOKEN_ALIASES: Readonly<Record<string, string>> = {
   SOL: 'USOL',
 };
 
-export interface RawPerpAsset { name: string; szDecimals: number }
+export interface RawPerpAsset { name: string; szDecimals: number; maxLeverage?: number }
 export interface RawSpotMeta {
   tokens:   Array<{ name: string; szDecimals: number; index: number }>;
   universe: Array<{ name: string; tokens: number[]; index: number }>;
@@ -51,7 +52,7 @@ export interface RawSpotMeta {
 
 export function buildPerpMarkets(universe: RawPerpAsset[]): Map<string, PerpMarket> {
   const m = new Map<string, PerpMarket>();
-  universe.forEach((a, i) => m.set(a.name.toUpperCase(), { coin: a.name, asset: i, szDecimals: a.szDecimals }));
+  universe.forEach((a, i) => m.set(a.name.toUpperCase(), { coin: a.name, asset: i, szDecimals: a.szDecimals, maxLeverage: a.maxLeverage }));
   return m;
 }
 

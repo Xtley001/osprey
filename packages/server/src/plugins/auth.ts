@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyRequest, FastifyReply } from 'fastify';
 
 /**
  * Placeholder single-tenant API key check — reads one static key from env.
@@ -12,7 +12,8 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 export async function requireApiKey(req: FastifyRequest, reply: FastifyReply) {
   const expected = process.env.OSPREY_API_KEY;
   if (!expected) {
-    // No key configured — server is running in local/dev mode, allow through.
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(req.hostname))
+      return reply.code(403).send({ error: 'Local runner requires a loopback host' });
     return;
   }
   const provided = Buffer.from(String(req.headers['x-api-key'] ?? ''));
@@ -20,8 +21,4 @@ export async function requireApiKey(req: FastifyRequest, reply: FastifyReply) {
   if (provided.length !== want.length || !timingSafeEqual(provided, want)) {
     return reply.code(401).send({ error: 'unauthorized', message: 'Missing or invalid X-API-Key header' });
   }
-}
-
-export async function authPlugin(app: FastifyInstance) {
-  app.decorate('requireApiKey', requireApiKey);
 }

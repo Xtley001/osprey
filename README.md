@@ -14,12 +14,37 @@ Osprey scans every Hyperliquid perpetual every minute, scores funding rate oppor
 ```bash
 git clone https://github.com/Xtley001/osprey.git
 cd osprey
-npm install
-cp apps/web/.env.example apps/web/.env
-npm run dev
+npm ci
+npm run build
+npm run osprey -- run
 ```
 
-Open `http://localhost:5173`. The Scanner works immediately with no wallet or API key — it reads public Hyperliquid endpoints. Live trading requires wallet setup; see [SETUP.md](./SETUP.md).
+Use Node 26. Open `http://127.0.0.1:8787/app` for the runner dashboard. The first run starts a paper account with 5,000 simulated USDC on each side. Every 30 seconds the runner samples public Hyperliquid perp marks, spot mids and funding, runs the harvest strategy, and executes both legs against the in-process fake venue. Paper fills use simulated spreads and taker fees. The browser can pause new entries while the runner continues managing existing positions.
+
+### Running unattended
+
+`osprey run` and `osprey watch` are the workspace CLI commands (use `npm run osprey -- <command>` from a checkout). The runner commits positions, simulated balances, funding, controls and heartbeat together in `.osprey/paper.sqlite`. Use the same absolute `OSPREY_STATE` path on restart. The independent `watch` process should share that database and run under a separate supervisor so it can report a stopped worker. A missed heartbeat pauses entries and requires explicit rearming after data recovers.
+
+| Environment variable | Effect |
+|---|---|
+| `OSPREY_MISSED_CYCLES` | Heartbeat deadline in 30-second cycles, default 3 |
+| `OSPREY_DEADMAN_FLATTEN=true` | Attempt to close both paper legs at the last sampled books on timeout |
+| `OSPREY_WEBHOOK_URL` | Send each committed event as a JSON POST. Set on both worker and watchdog. Delivery is best effort with a five-second timeout. |
+| `OSPREY_OUTAGE_HOURS` | Outage horizon for entry sizing, default 24 hours. The runner uses the largest observed low-to-high move over this window in the previous 30 days of hourly candles, applies shocks across all open perps, and reserves maintenance margin. Missing history blocks new exposure. |
+| `HOST`, `PORT`, `OSPREY_API_KEY` | Loopback port 8787 by default. Network binding requires a server API key. Enter that key in the dashboard or send it in the SDK's `X-API-Key` header. |
+
+Each simulated hour uses the observed funding sample at the hourly boundary. Multi-hour data gaps produce reconciliation events. The UTC daily audit checks perp and spot cash against funding, realized P&L, trades and fees. Events are available in structured stdout, the dashboard and the server-side `Runner` constructor's `onEvent` callback.
+
+For Docker, build with `docker build -t osprey .`. Supply `OSPREY_API_KEY` in the host environment and run:
+
+```bash
+docker run -d --name osprey --restart unless-stopped -p 127.0.0.1:8787:8787 -v osprey-data:/data -e OSPREY_API_KEY osprey
+docker run -d --name osprey-watch --restart unless-stopped -v osprey-data:/data -e OSPREY_API_KEY -e OSPREY_WEBHOOK_URL -e OSPREY_DEADMAN_FLATTEN=true osprey watch
+```
+
+To exercise exchange-side scheduled cancellation on a dedicated testnet account, start a separate paper runner with `VITE_ENABLE_TESTNET=true` and a distinct `OSPREY_STATE`. Run `osprey testnet-guard` against that state with an authorized testnet agent key in the guard process's `OSPREY_AGENT_PRIVATE_KEY` environment variable. It signs account-wide scheduled cancels on Hyperliquid testnet. Each deadline derives from a completed runner heartbeat. Order entry in the runner remains simulated. [Hyperliquid scheduled cancellation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#schedule-cancel-dead-mans-switch)
+
+For web development, `npm run dev` serves the dashboard on port 5173 and proxies the runner API to port 8787. The Scanner and attended browser trading are accessible from the dashboard. See [setup](./SETUP.md) for attended mode.
 
 ## What Osprey does
 

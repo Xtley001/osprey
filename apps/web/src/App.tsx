@@ -9,6 +9,8 @@ import Portfolio from './pages/Portfolio';
 import Analytics from './pages/Analytics';
 import Settings from './pages/Settings';
 import Harvest from './pages/Harvest';
+import RunnerDashboard from './pages/RunnerDashboard';
+import HarvestService from './engine/HarvestService';
 import Developers from './pages/Developers';
 
 // Sensible cross-navigation caching defaults so pages don't refetch-from-empty
@@ -47,11 +49,13 @@ const App: React.FC = () => (
 
         {/* App zone — the dashboard */}
         <Route path="/app" element={<AppShell />}>
-          <Route index element={<Scanner />} />
+          <Route index element={<RunnerDashboard />} />
+          <Route path="scanner" element={<Scanner />} />
           <Route path="pair/:symbol" element={<PairDetail />} />
           <Route path="portfolio"  element={<Portfolio />} />
           <Route path="analytics"  element={<Analytics />} />
-          <Route path="harvest"    element={<Harvest />} />
+          <Route path="harvest"    element={<RunnerDashboard />} />
+          <Route path="attended" element={<><h1>Attended browser mode</h1><HarvestService /><Harvest /></>} />
           <Route path="settings"   element={<Settings />} />
         </Route>
       </Routes>
