@@ -1,3 +1,6 @@
+import { verifyTypedData } from 'ethers';
+import { createL1ActionHash } from '@nktkas/hyperliquid/signing';
+
 /**
  * FakeHyperliquid — an in-memory Hyperliquid venue that speaks HL's HTTP wire
  * protocol (POST /info, POST /exchange). Install its `fetch` as the global
@@ -72,6 +75,25 @@ export interface FakeVenueConfig {
    * data only: orders on these dexes are not simulated.
    */
   dexes?: { name: string; perps: FakePerpConfig[] }[];
+  /**
+   * Verify every /exchange signature with HL's L1 scheme (msgpack action hash,
+   * phantom agent source "a" mainnet / "b" testnet) and reject actions not
+   * signed by `address`, as HL does for an unknown signer.
+   */
+  requireSigner?: { address: string; isTestnet: boolean };
+}
+
+const L1_DOMAIN = { name: 'Exchange', version: '1', chainId: 1337, verifyingContract: '0x0000000000000000000000000000000000000000' };
+const L1_TYPES = { Agent: [{ name: 'source', type: 'string' }, { name: 'connectionId', type: 'bytes32' }] };
+
+/** Address that signed an L1 action, under HL's scheme. Throws on a malformed signature. */
+export function recoverL1Signer(
+  body: { action: Record<string, unknown>; nonce: number; signature: { r: string; s: string; v: number }; vaultAddress?: string | null },
+  isTestnet: boolean,
+): string {
+  const connectionId = createL1ActionHash({ action: body.action, nonce: body.nonce,
+    ...(body.vaultAddress ? { vaultAddress: body.vaultAddress as `0x${string}` } : {}) });
+  return verifyTypedData(L1_DOMAIN, L1_TYPES, { source: isTestnet ? 'b' : 'a', connectionId }, body.signature);
 }
 
 export interface FakeFill {
@@ -171,6 +193,9 @@ export class FakeHyperliquid {
   readonly leverage:   number;
   readonly cumFundingPositiveMeans: 'paid' | 'received';
   readonly dexes: { name: string; perps: FakePerpConfig[] }[];
+  readonly requireSigner?: { address: string; isTestnet: boolean };
+  /** Every /exchange action accepted, in order (for asserting what was signed and sent). */
+  readonly actions: Record<string, unknown>[] = [];
 
   perpUsdc: number;
   readonly spotBalances = new Map<string, number>();
@@ -196,6 +221,7 @@ export class FakeHyperliquid {
     this.minNotional = cfg.minNotional ?? 10;
     this.leverage    = cfg.leverage ?? 20;
     this.cumFundingPositiveMeans = cfg.cumFundingPositiveMeans ?? 'paid';
+    this.requireSigner = cfg.requireSigner;
     this.dexes = (cfg.dexes ?? []).map(d => ({ name: d.name, perps: d.perps.map(p => ({ ...p })) }));
     this.perpUsdc    = cfg.perpUsdc ?? 0;
     this.spotBalances.set('USDC', cfg.spotUsdc ?? 0);
@@ -638,13 +664,20 @@ export class FakeHyperliquid {
 
   // ── Exchange endpoint ──────────────────────────────────────────────────────
 
-  private exchange(body: { action?: Record<string, unknown>; nonce?: number }): unknown {
+  private exchange(body: { action?: Record<string, unknown>; nonce?: number; signature?: { r: string; s: string; v: number }; vaultAddress?: string | null }): unknown {
     const nonce = Number(body.nonce);
     if (!Number.isFinite(nonce)) return { status: 'err', response: 'Missing nonce' };
+    if (this.requireSigner) {
+      let who = '';
+      try { who = recoverL1Signer(body as Parameters<typeof recoverL1Signer>[0], this.requireSigner.isTestnet); } catch { /* malformed */ }
+      if (who.toLowerCase() !== this.requireSigner.address.toLowerCase())
+        return { status: 'err', response: `User or API Wallet ${who || 'unknown'} does not exist.` };
+    }
     if (this.nonces.has(nonce)) return { status: 'err', response: `Invalid nonce: duplicate nonce ${nonce}` };
     this.nonces.add(nonce);
 
     const action = body.action ?? {};
+    this.actions.push(action);
     switch (action.type) {
       case 'order': {
         const orderFault = this.takeFault('exchange', 'order', 'orderError');
