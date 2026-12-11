@@ -67,7 +67,7 @@ function initialState(now: number, mode: RunnerMode = 'paper') {
 function emptyStats(now: number) {
   return { since: now, cycles: 0, entries: 0, exits: 0, rotations: 0, reconciles: 0, mismatches: 0,
     maxUnexplained: 0, lastDifference: {} as Record<string, number>, unknownRecords: [] as string[],
-    lastReconciledAt: 0 };
+    lastReconciledAt: 0, heartbeatsMissed: 0 };
 }
 function emptyStrategy() {
   return { rateEma: {} as Record<string, number>, emaAt: 0, cooldownUntil: {} as Record<string, number>,
@@ -121,7 +121,7 @@ export class Runner {
     state.stale ??= [];
     state.flattenBlocked ??= false;
     state.strategy ??= emptyStrategy();
-    state.stats ??= emptyStats(state.startedAt);
+    state.stats = { ...emptyStats(state.startedAt), ...state.stats };
     return { version: Number(row.version), state };
   }
   status() {
@@ -135,6 +135,7 @@ export class Runner {
       if (e.type === 'ENTRY') s.stats.entries++;
       else if (e.type === 'EXIT') s.stats.exits++;
       else if (e.type === 'ROTATE') s.stats.rotations++;
+      else if (e.type === 'HEARTBEAT_MISSED') s.stats.heartbeatsMissed++;
     }
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -467,6 +468,7 @@ export class Runner {
     const price = (token: string) => token === 'USDC' || token === PERP_CASH ? 1
       : frame.spotPairs.find(sp => sp.base === token)?.mid;
     state.stats.cycles++;
+    if (state.stats.cycles === 1) state.stats.since = now;
 
     // 1. Balances: every change since the last read must have a venue record.
     const snap = await venue.read();
