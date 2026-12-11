@@ -33,7 +33,8 @@ const signer = new Wallet('0x' + '22'.repeat(32));
 let venue: FakeHyperliquid;
 
 async function setup(overrides: Partial<FakeVenueConfig> = {}) {
-  venue = standardVenue(overrides);
+  // Every order must carry a valid HL L1 signature from the agent key.
+  venue = standardVenue({ requireSigner: { address: signer.address, isTestnet: false }, ...overrides });
   vi.stubGlobal('fetch', venue.fetch);
   resetHyperliquidClient();
   Object.assign(HARVEST_EXEC_OPTIONS, { makerTimeoutMs: 1, pollMs: 1, sleep: async () => {} });

@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Wallet, verifyTypedData } from 'ethers';
 import { createL1ActionHash } from '@nktkas/hyperliquid/signing';
-import { placeMarketOrder, resetHyperliquidClient, fetchFundingRates } from '../src';
+import { placeMarketOrder, resetHyperliquidClient, fetchFundingRates, signL1, scheduleCancel } from '../src';
 import { standardVenue, type FakeHyperliquid } from '../src/testing';
 
 const DOMAIN = { name: 'Exchange', version: '1', chainId: 1337, verifyingContract: '0x0000000000000000000000000000000000000000' };
@@ -39,7 +39,7 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('HL L1 signing', () => {
-  it.fails('a mainnet order signature recovers to the signer under the msgpack phantom-agent scheme', async () => {
+  it('a mainnet order signature recovers to the signer under the msgpack phantom-agent scheme', async () => {
     const r = await placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.1, px: 2990, address: signer.address, signer, tif: 'Ioc' });
     expect(r.success).toBe(true);
     expect(sent).toHaveLength(1);
@@ -54,5 +54,20 @@ describe('HL L1 signing', () => {
     const r = await placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.1, px: 2990, address: signer.address, signer, tif: 'Ioc' });
     expect(r.success).toBe(false);
     expect(venue.perpSzi('ETH')).toBe(0);
+  });
+
+  it('testnet signatures use source "b" and do not verify as mainnet', async () => {
+    const action = { type: 'scheduleCancel', time: 1_800_000_000_000 };
+    const signature = await signL1(signer, action, 42, true);
+    expect(recover({ action, nonce: 42, signature }, 'b')).toBe(signer.address);
+    expect(recover({ action, nonce: 42, signature }, 'a')).not.toBe(signer.address);
+  });
+
+  it('scheduleCancel is signed by the agent and accepted by a venue that checks signers', async () => {
+    venue = standardVenue({ requireSigner: { address: signer.address, isTestnet: false } });
+    vi.stubGlobal('fetch', venue.fetch);
+    const r = await scheduleCancel({ time: 1_800_000_000_000, signer });
+    expect(r).toEqual({ success: true });
+    expect(venue.actions).toEqual([{ type: 'scheduleCancel', time: 1_800_000_000_000 }]);
   });
 });
