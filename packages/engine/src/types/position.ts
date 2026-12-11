@@ -18,6 +18,10 @@ export interface Position {
    * exit every cycle until the venue is flat for this symbol.
    */
   status?: 'OPEN' | 'UNHEDGED';
+  /** Average fill price of the spot hedge. Absent: assumed equal to entryPrice. */
+  spotEntryPrice?: number;
+  /** Latest spot hedge price. Absent: assumed equal to currentPrice (perp mark). */
+  spotPrice?: number;
 }
 
 export interface Trade {

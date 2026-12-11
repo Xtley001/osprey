@@ -46,7 +46,7 @@ const exitsOf = (r: ReturnType<typeof runHarvestCycle>) => r.actions.filter(a =>
 const entriesOf = (r: ReturnType<typeof runHarvestCycle>) => r.actions.filter(a => a.type === 'ENTER');
 
 describe('P1-2 negative-rate hysteresis and cool-down', () => {
-  it.fails('one slightly negative print does not exit while the EMA is well above the exit floor', () => {
+  it('one slightly negative print does not exit while the EMA is well above the exit floor', () => {
     const r = runHarvestCycle([pair('BTC', -0.00001)], [position()], REGIME, CONFIG, 0, 0, undefined, 0, () => true,
       { now: NOW, rateEma: { BTC: 0.0004 } });
     expect(exitsOf(r)).toEqual([]);
@@ -64,7 +64,7 @@ describe('P1-2 negative-rate hysteresis and cool-down', () => {
     expect(exitsOf(r)).toHaveLength(1);
   });
 
-  it.fails('a symbol in cool-down is not re-entered', () => {
+  it('a symbol in cool-down is not re-entered', () => {
     const r = runHarvestCycle([pair('BTC', 0.0005)], [], REGIME, CONFIG, 0, 0, undefined, 0, () => true,
       { now: NOW, cooldownUntil: { BTC: NOW + HOUR } });
     expect(entriesOf(r)).toEqual([]);
@@ -78,7 +78,7 @@ describe('P1-2 negative-rate hysteresis and cool-down', () => {
 });
 
 describe('P1-3 max-hold on a still-profitable pair', () => {
-  it.fails('extends the hold while the rate is at or above the entry threshold', () => {
+  it('extends the hold while the rate is at or above the entry threshold', () => {
     const r = runHarvestCycle([pair('BTC', 0.0004)], [position({ hoursHeld: 100 })], REGIME, CONFIG, 0, 0);
     expect(exitsOf(r)).toEqual([]);
   });
@@ -90,7 +90,7 @@ describe('P1-3 max-hold on a still-profitable pair', () => {
 });
 
 describe('P1-5 regime trend and time in regime', () => {
-  it.fails('an unchanged negative market average is a stable trend', () => {
+  it('an unchanged negative market average is a stable trend', () => {
     const rates = Array.from({ length: 5 }, (_, i) => pair('C' + i, -0.0001));
     expect(detectRegime(rates, -0.0001).regime.trend).toBe('stable');
   });
@@ -100,13 +100,13 @@ describe('P1-5 regime trend and time in regime', () => {
     expect(detectRegime(rates, -0.0002).regime.trend).toBe('rising');
   });
 
-  it.fails('hoursInRegime counts from when the current label started', () => {
+  it('hoursInRegime counts from when the current label started', () => {
     const rates = Array.from({ length: 5 }, (_, i) => pair('C' + i, 0.001));
     const { regime } = detectRegime(rates, 0.001, { label: 'HOT', since: NOW - 5 * HOUR }, NOW);
     expect(regime.hoursInRegime).toBe(5);
   });
 
-  it.fails('a label change restarts the regime clock', () => {
+  it('a label change restarts the regime clock', () => {
     const rates = Array.from({ length: 5 }, (_, i) => pair('C' + i, 0.001));
     const r = detectRegime(rates, 0.001, { label: 'COLD', since: NOW - 5 * HOUR }, NOW);
     expect(r.regime.hoursInRegime).toBe(0);
@@ -118,12 +118,12 @@ describe('P1-6 rotation uses the entry filter', () => {
   const rotating = { ...CONFIG, rotationEnabled: true, rotationAdvantage: 0.00001, entryThreshold: 0.0005 };
   const held = position({ symbol: 'BTC', currentRate: 0.0001 });
 
-  it.fails('does not rotate into a pair below the entry threshold', () => {
+  it('does not rotate into a pair below the entry threshold', () => {
     const r = runHarvestCycle([pair('BTC', 0.0001), pair('ETH', 0.0004)], [held], REGIME, rotating, 0, 0, undefined, 0.0001);
     expect(r.actions.filter(a => a.type === 'ROTATE')).toEqual([]);
   });
 
-  it.fails('does not rotate into a pair in cool-down', () => {
+  it('does not rotate into a pair in cool-down', () => {
     const r = runHarvestCycle([pair('BTC', 0.0001), pair('ETH', 0.002)], [held], REGIME, rotating, 0, 0, undefined, 0.0001,
       () => true, { now: NOW, cooldownUntil: { ETH: NOW + HOUR } });
     expect(r.actions.filter(a => a.type === 'ROTATE')).toEqual([]);
@@ -138,7 +138,7 @@ describe('P1-6 rotation uses the entry filter', () => {
 describe('P1-7 per-pair loss limit includes leg price P&L', () => {
   const lossConfig = { ...CONFIG, maxPairLossPct: 5 };   // 5% of $2,500 = $125
 
-  it.fails('exits when the basis between the legs loses more than the limit', () => {
+  it('exits when the basis between the legs loses more than the limit', () => {
     // Perp short marked up 10%, spot hedge only 1.7%: legs lose ~$208 net.
     const pos = position({ currentPrice: 66_000, spotEntryPrice: 60_000, spotPrice: 61_000 });
     const r = runHarvestCycle([pair('BTC', 0.0004, { price: 66_000 })], [pos], REGIME, lossConfig, 0, 0);

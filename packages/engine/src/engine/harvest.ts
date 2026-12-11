@@ -1,10 +1,10 @@
 /**
  * Harvest Engine — pure TypeScript, no React deps.
- * Phase 2: circuit breaker, per-pair loss limit, liquidation buffer.
- * All entries are aggressive — no WAIT gate (Bug B3 fixed in signals.ts).
+ * Circuit breaker, per-pair loss limit, liquidation buffer, exit hysteresis
+ * and per-symbol re-entry cool-down.
  *
  * Called once per rate refresh cycle (every 30s).
- * Returns a list of actions — HarvestStore executes them.
+ * Returns a list of actions; the caller executes them.
  */
 
 import type { FundingRate, FundingEvent } from '../types/funding';
@@ -14,6 +14,7 @@ import type { RegimeState } from '../types/account';
 import { shouldRotate } from './regime';
 import { computeSignal } from './signals';
 import { RATE_TIERS } from '../utils/constants';
+import { DEFAULT_HARVEST_CONFIG } from '../types/harvest';
 
 export type HarvestAction =
   | { type: 'ENTER';  symbol: string; reason: string; rate: number }
@@ -33,6 +34,78 @@ const _historyCache: Map<string, FundingEvent[]> = new Map();
 
 export function setHistoryCache(symbol: string, history: FundingEvent[]) {
   _historyCache.set(symbol, history);
+}
+
+/**
+ * State the strategy needs across cycles. The caller owns and persists it
+ * (the headless runner keeps it in its SQLite state) so a restart neither
+ * forgets a cool-down nor resets the rate EMA.
+ */
+export interface HarvestContext {
+  /** Clock for cool-downs. Default Date.now(). */
+  now?:           number;
+  /** Per-symbol EMA of the hourly rate (see updateRateEma). */
+  rateEma?:       Record<string, number>;
+  /** Per-symbol time (ms) before which the symbol may not be entered. */
+  cooldownUntil?: Record<string, number>;
+}
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * Time-aware EMA of an hourly rate. `spanHours` is the EMA span N (weight
+ * 2/(N+1) per hour); a sample `dtMs` after the previous one gets the weight
+ * that many hours would have had, so a 30s poll does not overweight noise.
+ */
+export function updateRateEma(prev: number | undefined, rate: number, dtMs: number, spanHours: number): number {
+  if (prev === undefined || !Number.isFinite(prev)) return rate;
+  if (!Number.isFinite(rate)) return prev;
+  const hourly = 2 / (Math.max(1, spanHours) + 1);
+  const alpha = 1 - (1 - hourly) ** (Math.max(0, dtMs) / HOUR_MS);
+  return prev + alpha * (rate - prev);
+}
+
+/** EMA of settled hourly rates, oldest first; undefined when there is no history. */
+export function emaFromHistory(history: FundingEvent[], spanHours: number): number | undefined {
+  const sorted = [...history].sort((a, b) => a.timestamp - b.timestamp);
+  let ema: number | undefined;
+  let last = 0;
+  for (const e of sorted) {
+    ema = ema === undefined ? e.rate : updateRateEma(ema, e.rate, e.timestamp - last, spanHours);
+    last = e.timestamp;
+  }
+  return ema;
+}
+
+/**
+ * Symbols that left the book this cycle (exits and rotations away) start a
+ * cool-down. Returns the updated map with expired entries dropped.
+ */
+export function applyCooldowns(
+  cooldownUntil: Record<string, number>,
+  exitedSymbols: string[],
+  config: HarvestConfig,
+  now: number,
+): Record<string, number> {
+  const hours = config.reentryCooldownHours ?? DEFAULT_HARVEST_CONFIG.reentryCooldownHours ?? 0;
+  const next: Record<string, number> = {};
+  for (const [symbol, until] of Object.entries(cooldownUntil)) if (until > now) next[symbol] = until;
+  if (hours > 0) for (const symbol of exitedSymbols) next[symbol] = Math.max(next[symbol] ?? 0, now + hours * HOUR_MS);
+  return next;
+}
+
+/**
+ * Live P&L of a two-leg position in USDC: short perp price P&L + long spot
+ * price P&L + funding − fees. Equal coin quantities cancel on a shared move;
+ * what remains is the basis between the legs.
+ */
+export function positionPnl(pos: Position): number {
+  const qty = pos.coinQty ?? (pos.entryPrice > 0 ? pos.notional / pos.entryPrice : 0);
+  const perpPnl = qty * (pos.entryPrice - pos.currentPrice);
+  const spotEntry = pos.spotEntryPrice ?? pos.entryPrice;
+  const spotNow = pos.spotPrice ?? pos.currentPrice;
+  const spotPnl = qty * (spotNow - spotEntry);
+  return perpPnl + spotPnl + pos.fundingEarned - pos.feesPaid;
 }
 
 type LogFn = (
@@ -59,34 +132,42 @@ export function runHarvestCycle(
    * hasSpotHedge: a perp with no spot market can only be held naked.
    */
   canEnter:             (symbol: string) => boolean = () => true,
+  context:              HarvestContext = {},
 ): HarvestDecision {
   const actions:  HarvestAction[]               = [];
   const logLines: Omit<HarvestLogEntry, 'id'>[] = [];
-  const now = Date.now();
+  const now = context.now ?? Date.now();
+  const coolingDown = (symbol: string) => (context.cooldownUntil?.[symbol] ?? 0) > now;
+  const spanHours = config.exitEmaHours ?? DEFAULT_HARVEST_CONFIG.exitEmaHours ?? 6;
+  // Without a tracked EMA, fall back to settled history, then to the live rate
+  // (which makes the soft exit act on one print, the old behaviour).
+  const emaOf = (symbol: string, rate: number) =>
+    context.rateEma?.[symbol] ?? emaFromHistory(_historyCache.get(symbol) ?? [], spanHours) ?? rate;
+  const entryAllowed = (symbol: string) => canEnter(symbol) && !coolingDown(symbol);
 
   const log: LogFn = (type, symbol, message, rate, pnl) => {
     logLines.push({ timestamp: now, type, symbol, message, rate, pnl });
   };
 
   // ── 1. Immediate exits: negative rates ──────────────────────────────────────
-  checkNegativeRateExits(positions, pairs, actions, log);
+  checkNegativeRateExits(positions, pairs, config, actions, log, emaOf);
 
   // ── 2. Regime gate ──────────────────────────────────────────────────────────
   if (config.regimeGate && regime.label === 'COLD') {
     log('INFO', '', 'Regime COLD — new entries paused. Monitoring existing positions.');
-    checkExits(positions, pairs, config, actions, log);
+    checkExits(positions, pairs, config, actions, log, emaOf);
     return { actions, logLines };
   }
 
   // ── 3. Standard exits ───────────────────────────────────────────────────────
-  checkExits(positions, pairs, config, actions, log);
+  checkExits(positions, pairs, config, actions, log, emaOf);
 
   // ── 4. Circuit breaker — runs AFTER exits so today's exits reduce drawdown ──
   const circuitTripped = checkCircuitBreaker(currentEquity, highWaterMark, config, log);
 
   // ── 5. Rotations — allowed even when circuit is tripped ─────────────────────
   if (config.rotationEnabled) {
-    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0, canEnter);
+    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0, entryAllowed);
   }
 
   // ── 6. New entries — blocked when circuit is tripped ────────────────────────
@@ -94,7 +175,7 @@ export function runHarvestCycle(
   const slotsAvailable = config.maxPositions - positions.length;
 
   if (!circuitTripped && slotsAvailable > 0) {
-    checkEntries(pairs.filter(p => canEnter(p.symbol)), activeSymbols, slotsAvailable, config, actions, log, accountMarginBuffer);
+    checkEntries(pairs.filter(p => entryAllowed(p.symbol)), activeSymbols, slotsAvailable, config, actions, log, accountMarginBuffer);
   } else if (circuitTripped) {
     log('INFO', '', `Circuit breaker active — entries blocked. Drawdown exceeds ${config.maxDrawdownPct}% from peak.`);
   } else {
@@ -123,29 +204,43 @@ function checkCircuitBreaker(
   return false;
 }
 
-// ── Immediate exit: negative funding ─────────────────────────────────────────
+// ── Negative funding: hysteresis ─────────────────────────────────────────────
+// One negative print is often noise; exiting pays a full round trip and the
+// pair is usually re-entered next cycle. Exit at once only below the hard
+// floor; otherwise require the rate EMA to confirm (below the exit floor).
 function checkNegativeRateExits(
   positions: Position[],
   pairs:     FundingRate[],
+  config:    HarvestConfig,
   actions:   HarvestAction[],
   log:       LogFn,
+  emaOf:     (symbol: string, rate: number) => number,
 ) {
+  const hardFloor = -(config.negativeHardExit ?? DEFAULT_HARVEST_CONFIG.negativeHardExit ?? 0);
   for (const pos of positions) {
     const live = pairs.find(p => p.symbol === pos.symbol);
     const currentRate = live?.currentRate ?? pos.currentRate;
-    if (currentRate < 0) {
-      actions.push({
-        type: 'EXIT',
-        positionId: pos.id,
-        symbol: pos.symbol,
-        reason: `NEGATIVE RATE — ${(currentRate * 100).toFixed(4)}%/hr. Exiting immediately.`,
-      });
-      log('EXIT', pos.symbol,
-        `⚠ Negative rate ${(currentRate * 100).toFixed(4)}%/hr — emergency exit`,
-        currentRate,
-        pos.fundingEarned - pos.feesPaid
-      );
+    if (!(currentRate < 0)) continue;              // NaN is not negative
+    const ema = emaOf(pos.symbol, currentRate);
+    const hard = currentRate < hardFloor;
+    if (!hard && ema >= config.exitThreshold) {
+      log('INFO', pos.symbol,
+        `Negative rate ${(currentRate * 100).toFixed(4)}%/hr; EMA ${(ema * 100).toFixed(4)}%/hr still above exit floor. Holding.`,
+        currentRate);
+      continue;
     }
+    const why = hard ? `below hard floor ${(hardFloor * 100).toFixed(4)}%/hr` : `EMA ${(ema * 100).toFixed(4)}%/hr confirms`;
+    actions.push({
+      type: 'EXIT',
+      positionId: pos.id,
+      symbol: pos.symbol,
+      reason: `NEGATIVE RATE — ${(currentRate * 100).toFixed(4)}%/hr, ${why}. Exiting.`,
+    });
+    log('EXIT', pos.symbol,
+      `⚠ Negative rate ${(currentRate * 100).toFixed(4)}%/hr (${why}) — exit`,
+      currentRate,
+      pos.fundingEarned - pos.feesPaid
+    );
   }
 }
 
@@ -156,6 +251,7 @@ function checkExits(
   config:    HarvestConfig,
   actions:   HarvestAction[],
   log:       LogFn,
+  emaOf:     (symbol: string, rate: number) => number,
 ) {
   for (const pos of positions) {
     if (actions.some(a => a.type === 'EXIT' && a.positionId === pos.id)) continue;
@@ -164,8 +260,9 @@ function checkExits(
     const currentRate = live?.currentRate ?? pos.currentRate;
     const net = pos.fundingEarned - pos.feesPaid;
 
-    // Rate below exit floor
-    if (currentRate < config.exitThreshold) {
+    // Rate below exit floor, confirmed by the EMA (same hysteresis as above;
+    // negative rates were already decided there).
+    if (currentRate >= 0 && currentRate < config.exitThreshold && emaOf(pos.symbol, currentRate) < config.exitThreshold) {
       actions.push({
         type: 'EXIT',
         positionId: pos.id,
@@ -179,8 +276,10 @@ function checkExits(
       continue;
     }
 
-    // Max hold time
-    if (pos.hoursHeld >= config.maxHoldHours) {
+    // Max hold time: only exit a pair that would no longer be entered.
+    // Exiting a pair still above the entry threshold pays a round trip and
+    // re-enters it next cycle, so the hold is extended instead.
+    if (pos.hoursHeld >= config.maxHoldHours && currentRate < config.entryThreshold) {
       actions.push({
         type: 'EXIT',
         positionId: pos.id,
@@ -194,10 +293,10 @@ function checkExits(
       continue;
     }
 
-    // Per-pair loss limit — see CALC_AUDIT.md §6.2
+    // Per-pair loss limit on live P&L of both legs + funding − fees.
     // pos.notional = perp notional = capital/2 (the earning leg)
     if (config.maxPairLossPct > 0) {
-      const unrealizedLoss = pos.feesPaid - pos.fundingEarned;  // positive = net loss
+      const unrealizedLoss = -positionPnl(pos);  // positive = net loss
       const lossThreshold  = pos.notional * (config.maxPairLossPct / 100);
       if (unrealizedLoss > lossThreshold) {
         actions.push({
@@ -224,13 +323,13 @@ function checkRotations(
   config:        HarvestConfig,
   actions:       HarvestAction[],
   log:           LogFn,
-  roundTripFees: number,   // full round-trip fee fraction — see CALC_AUDIT.md §4.1
+  roundTripFees: number,   // full round-trip fee fraction (all four legs)
   canEnter:      (symbol: string) => boolean,
 ) {
+  // A rotation target must pass exactly the filter a new entry passes.
   const heldSymbols = new Set(positions.map(p => p.symbol));
-  const bestPair = [...pairs]
-    .filter(p => !heldSymbols.has(p.symbol) && canEnter(p.symbol) && p.openInterest >= config.minOI && p.currentRate >= 0)
-    .sort((a, b) => b.currentRate - a.currentRate)[0];
+  const bestPair = entryCandidates(pairs.filter(p => canEnter(p.symbol)), heldSymbols, config)
+    .find(p => entrySignal(p, config).label === 'ENTER');
 
   if (!bestPair) return;
 
@@ -239,14 +338,13 @@ function checkRotations(
 
     const currentRate = pairs.find(p => p.symbol === pos.symbol)?.currentRate ?? pos.currentRate;
 
-    // Fixed: pass roundTripFees (not rotationAdvantage), use 2h break-even max (not 3)
     const { rotate, breakEvenHours, gain } = shouldRotate(
       currentRate,
       bestPair.currentRate,
       pos.notional,
-      roundTripFees,           // ← correct fee param (fixes Bug B1)
+      roundTripFees,
       config.rotationAdvantage,
-      2.0                      // ← aggressive 2h break-even (Phase 2)
+      2.0                      // max break-even hours
     );
 
     if (rotate) {
@@ -283,26 +381,13 @@ function checkEntries(
     return;
   }
 
-  const candidates = [...pairs]
-    .filter(p =>
-      !activeSymbols.has(p.symbol) &&
-      p.openInterest >= config.minOI &&
-      p.currentRate >= config.entryThreshold &&
-      p.currentRate >= 0
-    )
-    .sort((a, b) => b.currentRate - a.currentRate);
+  const candidates = entryCandidates(pairs, activeSymbols, config);
 
   let entered = 0;
   for (const pair of candidates) {
     if (entered >= slotsAvailable) break;
 
-    const history = _historyCache.get(pair.symbol) ?? [];
-    const signal  = computeSignal(
-      pair.currentRate,
-      history,
-      config.entryThreshold,
-      config.exitThreshold
-    );
+    const signal = entrySignal(pair, config);
 
     if (signal.label === 'ENTER') {
       const tierLabel =
@@ -323,4 +408,20 @@ function checkEntries(
   if (entered === 0 && candidates.length === 0) {
     log('INFO', '', `No pairs above ${(config.entryThreshold * 100).toFixed(4)}%/hr entry threshold with sufficient liquidity`);
   }
+}
+
+/** Pairs a new entry (or rotation) may target, best rate first. */
+function entryCandidates(pairs: FundingRate[], held: Set<string>, config: HarvestConfig): FundingRate[] {
+  return pairs
+    .filter(p =>
+      !held.has(p.symbol) &&
+      p.openInterest >= config.minOI &&
+      p.currentRate >= config.entryThreshold &&
+      p.currentRate >= 0
+    )
+    .sort((a, b) => b.currentRate - a.currentRate);
+}
+
+function entrySignal(pair: FundingRate, config: HarvestConfig) {
+  return computeSignal(pair.currentRate, _historyCache.get(pair.symbol) ?? [], config.entryThreshold, config.exitThreshold);
 }

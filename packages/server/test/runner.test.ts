@@ -119,3 +119,34 @@ it('signs the testnet cancel deadline only for a new, healthy testnet heartbeat'
       action: { type: 'scheduleCancel', time: start + 90000 }, signature: { r: expect.any(String) } });
   } finally { runner.db.close(); vi.unstubAllGlobals(); }
 });
+it('keeps a per-symbol cool-down across a restart, then re-enters once it expires (P1-2)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'osprey-cool-'));
+  const path = join(dir, 'paper.sqlite');
+  let runner = new Runner(path, undefined, start, true);
+  try {
+    await runner.cycle(async () => frame(), start);
+    expect(runner.status().positions).toHaveLength(1);
+    await runner.cycle(async () => frame(-0.001), start + 30000);    // below the hard floor: exit
+    expect(runner.status().positions).toEqual([]);
+    runner.db.close();
+    runner = new Runner(path, undefined, start, true);
+    await runner.cycle(async () => frame(), start + 60000);
+    expect(runner.status().positions).toEqual([]);                    // still cooling down after restart
+    const until = runner.read().state.strategy.cooldownUntil.ETH;
+    expect(until).toBe(start + 30000 + 6 * 3600000);
+    await runner.cycle(async () => frame(), until + 1);
+    expect(runner.status().positions).toHaveLength(1);
+  } finally { runner.db.close(); rmSync(dir, { recursive: true }); }
+});
+it('records the spot hedge entry price and tracks regime time across cycles (P1-5, P1-7)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'osprey-regime-'));
+  const runner = new Runner(join(dir, 'paper.sqlite'), undefined, start, true);
+  try {
+    await runner.cycle(async () => frame(), start);
+    const pos = runner.status().positions[0];
+    expect(pos.spotEntryPrice).toBeGreaterThan(2000);                 // bought at the simulated ask
+    expect(pos.spotPrice).toBe(2000);
+    await runner.cycle(async () => frame(), start + 2 * 3600000);
+    expect(runner.read().state.strategy.regime).toEqual({ label: 'HOT', since: start });
+  } finally { runner.db.close(); rmSync(dir, { recursive: true }); }
+});

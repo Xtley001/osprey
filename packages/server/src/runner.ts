@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import type { DatabaseSync as Database } from 'node:sqlite';
-import { DEFAULT_HARVEST_CONFIG, HL_REST_URL, detectRegime, enterPosition, exitPosition, marginReductionFraction,
-  reconcileHedge, reducePosition, runHarvestCycle, type HarvestConfig, type Position } from '@osprey/engine';
+import { DEFAULT_HARVEST_CONFIG, HL_REST_URL, applyCooldowns, detectRegime, enterPosition, exitPosition,
+  marginReductionFraction, reconcileHedge, reducePosition, runHarvestCycle, updateRateEma,
+  type HarvestConfig, type Position, type RegimeLabel } from '@osprey/engine';
 import type { FakeVenueConfig } from '@osprey/engine/src/testing/fakeHyperliquid';
 import { PaperExchange, paperOptions, restore, snapshot, type MarketFrame } from './paper.js';
 import { outageCapacity } from './outage.js';
@@ -29,7 +30,13 @@ function initialState(now: number) {
     /** Set while the watchdog cannot flatten for lack of fresh prices; reported once. */
     flattenBlocked: false,
     account: undefined as ReturnType<typeof snapshot> | undefined,
-    markets: undefined as MarketFrame['markets'] | undefined };
+    markets: undefined as MarketFrame['markets'] | undefined,
+    /** Strategy memory: survives restarts so cool-downs and the EMA are not reset. */
+    strategy: emptyStrategy() };
+}
+function emptyStrategy() {
+  return { rateEma: {} as Record<string, number>, emaAt: 0, cooldownUntil: {} as Record<string, number>,
+    prevAvg: 0, regime: undefined as { label: RegimeLabel; since: number } | undefined };
 }
 type State = ReturnType<typeof initialState>;
 
@@ -59,6 +66,7 @@ export class Runner {
     const state = JSON.parse(String(row.state)) as State;
     state.stale ??= [];
     state.flattenBlocked ??= false;
+    state.strategy ??= emptyStrategy();
     return { version: Number(row.version), state };
   }
   status() {
@@ -273,6 +281,7 @@ export class Runner {
       pos.coinQty = legs.spotSz;
       pos.notional = legs.perpSz * pos.entryPrice;
       pos.currentPrice = pair.price;
+      pos.spotPrice = spotMid(frame, coin) ?? pair.price;
       pos.currentRate = pair.currentRate;
       pos.hoursHeld = (now - pos.entryTime) / HOUR;
       pos.fundingEarned = -(venue.perpPositions.get(coin)?.sinceOpen ?? 0);
@@ -286,9 +295,19 @@ export class Runner {
     state.peak = Math.max(state.peak, state.equity);
     const margin = venue.accountValue();
     const tradable = new Set(markets.perps.map(p => p.name).filter(coin => !isStale(coin)));
-    const { actions } = runHarvestCycle(rates, state.positions, detectRegime(rates).regime,
+    const memory = state.strategy;
+    const span = state.config.exitEmaHours ?? DEFAULT_HARVEST_CONFIG.exitEmaHours ?? 6;
+    for (const rate of rates) if (Number.isFinite(rate.currentRate))
+      memory.rateEma[rate.symbol] = updateRateEma(memory.rateEma[rate.symbol], rate.currentRate, now - memory.emaAt, span);
+    memory.emaAt = now;
+    const detected = detectRegime(rates, memory.prevAvg, memory.regime, now);
+    memory.prevAvg = detected.nextPrevAvg;
+    memory.regime = { label: detected.regime.label, since: detected.since };
+    memory.cooldownUntil = applyCooldowns(memory.cooldownUntil, [], state.config, now);
+    const { actions } = runHarvestCycle(rates, state.positions, detected.regime,
       state.config, state.equity, state.peak, margin > 0 ? 100 * (1 - venue.marginUsed() / margin) : 0,
-      2 * (venue.fees.perpTaker + venue.fees.spotTaker), coin => tradable.has(coin) && Object.hasOwn(outageMoves, coin));
+      2 * (venue.fees.perpTaker + venue.fees.spotTaker), coin => tradable.has(coin) && Object.hasOwn(outageMoves, coin),
+      { now, rateEma: memory.rateEma, cooldownUntil: memory.cooldownUntil });
     for (const action of actions) {
       if (action.type === 'SKIP') continue;
       if (action.type === 'EXIT' || action.type === 'ROTATE') {
@@ -310,6 +329,8 @@ export class Runner {
       if (result.status === 'failed') { emit('ENTER_FAILED', coin, result.reason); continue; }
       const pos = position(coin, venue.perpPositions.get(coin)?.entryPx ?? pair.price, pair.currentRate, now);
       pos.coinQty = result.spotSz;
+      if (result.status === 'entered' && result.spotAvgPx) pos.spotEntryPrice = result.spotAvgPx;
+      pos.spotPrice = spotMid(frame, coin) ?? pos.entryPrice;
       pos.notional = pos.entryPrice * result.perpSz;
       pos.feesPaid = venue.fills.slice(firstFill).reduce((sum, f) => sum + f.fee, 0);
       pos.status = result.status === 'entered' ? 'OPEN' : 'UNHEDGED';
@@ -342,6 +363,10 @@ function heldCoins(state: State) {
     if (state.account?.balances.some(([token, balance]) => token === market.hedgeToken && balance > 0)) coins.add(market.name);
   return [...coins];
 }
+function spotMid(frame: Markets, coin: string) {
+  const token = frame.perps.find(p => p.name === coin)?.hedgeToken;
+  return frame.spotPairs.find(sp => sp.base === token)?.mid;
+}
 function position(symbol: string, price: number, rate: number, now: number): Position {
   return { id: symbol + '-' + now, symbol, entryTime: now, entryPrice: price, entryRate: rate,
     notional: 0, fundingEarned: 0, feesPaid: 0, currentPrice: price, currentRate: rate, hedgeDrift: 0, hoursHeld: 0 };
@@ -364,7 +389,10 @@ function recordFills(ex: PaperExchange, state: State) {
 async function close(ex: PaperExchange, state: State, pos: Position, events: RunnerEvent[], now: number) {
   const result = await exitPosition(ex, { coin: pos.symbol, hedge: true, hedgeQty: await ex.hedgeBalance(pos.symbol) }, paperOptions);
   const closed = result.status === 'closed';
-  if (closed) state.positions = state.positions.filter(p => p !== pos);
+  if (closed) {
+    state.positions = state.positions.filter(p => p !== pos);
+    state.strategy.cooldownUntil = applyCooldowns(state.strategy.cooldownUntil, [pos.symbol], state.config, now);
+  }
   else pos.status = 'UNHEDGED';
   events.push({ type: closed ? 'EXIT' : 'EXIT_FAILED', symbol: pos.symbol, timestamp: now,
     message: result.status === 'closed' ? 'Both paper legs closed' : result.reason });

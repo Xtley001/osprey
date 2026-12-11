@@ -3,7 +3,6 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, RefreshCw, Wifi, WifiOff, Wallet } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { useScannerStore } from '../../store/scannerStore';
-import { detectRegime } from '@osprey/engine';
 import { formatRateRaw } from '@osprey/engine';
 import { NextFundingCountdown } from '../shared/FundingCountdown';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
@@ -178,10 +177,7 @@ const TopBar: React.FC<TopBarProps> = () => {
       await useScannerStore.getState().fetchRates();
       const pairs = useScannerStore.getState().pairs;
       if (pairs.length > 0) {
-        const appSt = useAppStore.getState();
-        const { regime, nextPrevAvg } = detectRegime(pairs, appSt.prevRegimeAvg);
-        appSt.setPrevRegimeAvg(nextPrevAvg);
-        appSt.setRegime(regime);
+        useAppStore.getState().updateRegime(pairs);
       }
     } finally {
       setSpinning(false);

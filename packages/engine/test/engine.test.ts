@@ -251,9 +251,9 @@ describe('runHarvestCycle — exits', () => {
     expect(exits[0]).toMatchObject({ type: 'EXIT', positionId: 'pos-1' });
   });
 
-  it('emits EXIT when position has exceeded maxHoldHours', () => {
-    const pos = makePosition({ symbol: 'BTC', currentRate: 0.0009, hoursHeld: DEFAULT_CONFIG.maxHoldHours + 1 });
-    const pairs = [makePair({ symbol: 'BTC', currentRate: 0.0009 })];
+  it('emits EXIT past maxHoldHours once the rate is below the entry threshold (P1-3)', () => {
+    const pos = makePosition({ symbol: 'BTC', currentRate: 0.0003, hoursHeld: DEFAULT_CONFIG.maxHoldHours + 1 });
+    const pairs = [makePair({ symbol: 'BTC', currentRate: 0.0003 })];
     const { actions } = runHarvestCycle(pairs, [pos], HOT_REGIME, DEFAULT_CONFIG, 0, 0);
     expect(actions.filter(a => a.type === 'EXIT').length).toBeGreaterThan(0);
   });

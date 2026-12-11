@@ -12,6 +12,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import type { HarvestConfig, HarvestLogEntry, HarvestState } from '@osprey/engine';
 import {
   DEFAULT_HARVEST_CONFIG,
+  applyCooldowns,
   fundingEarnedFromCumFunding,
   hasSpotHedge,
   reconcileHedge,
@@ -19,7 +20,6 @@ import {
   marginReductionFraction,
   runHarvestCycle,
   setHistoryCache,
-  detectRegime,
   fetchFundingHistory,
   fetchAccountState,
   enterPosition,
@@ -71,6 +71,8 @@ function hedgeQtyOf(pos: Position | undefined): number | undefined {
 interface HarvestStore extends HarvestState {
   /** P0-09: arm gate — must be true before toggle() enables the engine. */
   armed:         boolean;
+  /** Per-symbol re-entry cool-down (ms timestamps); persisted across reloads. */
+  cooldownUntil: Record<string, number>;
   arm:           () => void;
   updateConfig:  (delta: Partial<HarvestConfig>) => void;
   toggle:        () => void;
@@ -83,6 +85,7 @@ export const useHarvestStore = create<HarvestStore>()(
     (set, get) => ({
   config:          { ...DEFAULT_HARVEST_CONFIG },
   armed:           false,
+  cooldownUntil:   {},
   running:         false,
   lastRunAt:       0,
   nextRunAt:       0,
@@ -126,9 +129,7 @@ export const useHarvestStore = create<HarvestStore>()(
       const pairs     = useScannerStore.getState().pairs;
       const positions = usePositionStore.getState().positions;
       const appState  = useAppStore.getState();
-      const { regime, nextPrevAvg } = detectRegime(pairs, appState.prevRegimeAvg);
-      appState.setPrevRegimeAvg(nextPrevAvg);
-      appState.setRegime(regime);
+      const regime = appState.updateRegime(pairs);
       const wallet = appState.wallet;
 
       if (pairs.length === 0) { set({ running: false }); return; }
@@ -220,7 +221,10 @@ export const useHarvestStore = create<HarvestStore>()(
         accountMarginBuffer,
         roundTripFees,
         canEnter,
+        { now, cooldownUntil: get().cooldownUntil },
       );
+      const startCooldown = (symbol: string) =>
+        set(s => ({ cooldownUntil: applyCooldowns(s.cooldownUntil, [symbol], config, Date.now()) }));
 
       // Append equity curve point
       useEquityCurveStore.getState().append({ timestamp: Date.now(), cumulativeNet: currentEquity });
@@ -406,6 +410,7 @@ export const useHarvestStore = create<HarvestStore>()(
             continue;
           }
           usePositionStore.getState().closePosition(action.positionId);
+          startCooldown(action.symbol);
           const net = bookExitTotals(pos);
           if (net !== undefined) toast.info(`Exit ${action.symbol} · Net $${net.toFixed(2)}`);
         }
@@ -438,6 +443,7 @@ export const useHarvestStore = create<HarvestStore>()(
             continue;
           }
           usePositionStore.getState().closePosition(action.positionId);
+          startCooldown(action.fromSymbol);
           bookExitTotals(oldPos);
           if (await enter(action.toSymbol, 'ROTATE_FAILED', `Rotated out of ${action.fromSymbol}; `)) {
             toast.success(`Rotated ${action.fromSymbol} → ${action.toSymbol} · +$${action.gain.toFixed(2)}/day`);
@@ -466,6 +472,7 @@ export const useHarvestStore = create<HarvestStore>()(
         log:             s.log,
         totalAutoEarned: s.totalAutoEarned,
         totalAutoFees:   s.totalAutoFees,
+        cooldownUntil:   s.cooldownUntil,
       }),
     }
   )

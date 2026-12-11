@@ -135,7 +135,9 @@ export async function fillOrder(
 // ── Entry ─────────────────────────────────────────────────────────────────────
 
 export type EnterResult =
-  | { status: 'entered';  perpSz: number; spotSz: number; avgPx: number | null; makerPerpSz: number }
+  | { status: 'entered';  perpSz: number; spotSz: number; avgPx: number | null; makerPerpSz: number;
+      /** Average price of the spot hedge fills; null when unhedged or unknown. */
+      spotAvgPx: number | null }
   | { status: 'failed';   reason: string }
   | { status: 'unhedged'; perpSz: number; spotSz: number; reason: string };
 
@@ -179,7 +181,7 @@ async function enterLegs(
   if (perp.filledSz <= EPS) {
     return { status: 'failed', reason: `perp leg did not fill${perp.lastError ? `: ${perp.lastError.error}` : ''}` };
   }
-  if (!p.hedge) return { status: 'entered', perpSz: perp.filledSz, spotSz: 0, avgPx: perp.avgPx, makerPerpSz: perp.makerSz };
+  if (!p.hedge) return { status: 'entered', perpSz: perp.filledSz, spotSz: 0, avgPx: perp.avgPx, makerPerpSz: perp.makerSz, spotAvgPx: null };
 
   // Hedge exactly what the perp filled (on a lot valid for both legs).
   const spotTarget = await ex.roundHedgeSize(p.coin, perp.filledSz);
@@ -191,7 +193,7 @@ async function enterLegs(
 
   const uncovered = await ex.roundSize(p.coin, 'perp', perp.filledSz - spot.filledSz);
   if (uncovered <= EPS) {
-    return { status: 'entered', perpSz: perp.filledSz, spotSz: spot.filledSz, avgPx: perp.avgPx, makerPerpSz: perp.makerSz };
+    return { status: 'entered', perpSz: perp.filledSz, spotSz: spot.filledSz, avgPx: perp.avgPx, makerPerpSz: perp.makerSz, spotAvgPx: spot.avgPx };
   }
 
   // Spot leg came up short: buy back the uncovered perp so we hold no naked short.
@@ -204,7 +206,7 @@ async function enterLegs(
     return { status: 'unhedged', perpSz: perpLeft, spotSz: spot.filledSz, reason: `${why}; perp unwind incomplete` };
   }
   if (spot.filledSz <= EPS) return { status: 'failed', reason: `${why}; perp unwound` };
-  return { status: 'entered', perpSz: perpLeft, spotSz: spot.filledSz, avgPx: perp.avgPx, makerPerpSz: perp.makerSz };
+  return { status: 'entered', perpSz: perpLeft, spotSz: spot.filledSz, avgPx: perp.avgPx, makerPerpSz: perp.makerSz, spotAvgPx: spot.avgPx };
 }
 
 // ── Exit ──────────────────────────────────────────────────────────────────────
