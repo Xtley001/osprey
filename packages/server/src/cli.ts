@@ -1,4 +1,4 @@
-import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
@@ -8,11 +8,12 @@ import { buildApp } from './app.js';
 import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
 import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './runner.js';
-import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue } from './live.js';
+import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue, type Caps } from './live.js';
+import { checkSoakReport, confirmationPhrase, liveCapFromEnv, liveCaps, typedConfirmation } from './liveGate.js';
 import { formatSoakReport, soakReport } from './soak.js';
 import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
 
-const USAGE = 'Usage: osprey run | watch | testnet-guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE]';
+const USAGE = 'Usage: osprey run | watch | guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE]';
 
 /** Account and agent key for venue-backed modes. The key is read once and removed from the environment. */
 async function venueCredentials() {
@@ -26,8 +27,7 @@ async function venueCredentials() {
 }
 
 /** The order path for real orders: venue → caps → fee recording. */
-function liveVenue(account: string, signer: Awaited<ReturnType<typeof buildAgentSigner>>): LiveVenue {
-  const caps = capsFromEnv(process.env);
+function liveVenue(account: string, signer: Awaited<ReturnType<typeof buildAgentSigner>>, caps: Caps = capsFromEnv(process.env)): LiveVenue {
   const client = new HyperliquidClient();
   const capped = new CappedExchange(new HyperliquidExchange(account, signer, client), caps,
     async () => (await readVenue(account)).totalNotional);
@@ -93,13 +93,28 @@ export async function main(args: string[]) {
   const [command = 'run', ...extra] = args;
   if (command === '--help') { console.log(USAGE); return; }
   if (command === 'soak-report') return soakReportCommand(extra);
-  if (!['run', 'watch', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
+  if (!['run', 'watch', 'guard', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
     throw new Error(USAGE);
+  const isGuard = command === 'guard' || command === 'testnet-guard';
   const mode = (process.env.OSPREY_MODE ?? 'paper') as RunnerMode;
-  if (mode === 'live') throw new Error('Live mode is not enabled in this release');
-  if (mode !== 'paper' && mode !== 'testnet') throw new Error('OSPREY_MODE must be paper or testnet');
+  if (mode !== 'paper' && mode !== 'testnet' && mode !== 'live') throw new Error('OSPREY_MODE must be paper, testnet or live');
   if (mode === 'testnet' && !HL_IS_TESTNET) throw new Error('OSPREY_MODE=testnet needs VITE_ENABLE_TESTNET=true (bin/osprey sets it)');
+  if (mode === 'live' && HL_IS_TESTNET) throw new Error('OSPREY_MODE=live cannot run with testnet endpoints');
   if (command === 'verify-testnet' && mode !== 'testnet') throw new Error('verify-testnet needs OSPREY_MODE=testnet');
+  if (isGuard && mode === 'paper') throw new Error('guard needs OSPREY_MODE=testnet or live');
+  // Live gate (liveGate.ts): cap, soak report, then a typed confirmation before anything is built.
+  let caps: Caps | undefined;
+  if (mode === 'live' && !isGuard) {
+    const cap = liveCapFromEnv(process.env);
+    caps = liveCaps(process.env, cap);
+    const file = process.env.OSPREY_SOAK_REPORT;
+    if (!file || !existsSync(file)) throw new Error('Set OSPREY_SOAK_REPORT to a passing report from osprey soak-report --out');
+    const soak = checkSoakReport(readFileSync(file, 'utf8'));
+    if (!soak.ok) throw new Error('Soak report refused: ' + soak.reason);
+    // `watch` only reduces exposure (dead-man flatten); `run` opens positions and must be confirmed.
+    if (command === 'run' && !await typedConfirmation(confirmationPhrase(process.env.OSPREY_ACCOUNT_ADDRESS ?? '', cap)))
+      throw new Error('Live mode not confirmed. It needs the exact phrase on an interactive terminal.');
+  }
   const host = process.env.HOST ?? '127.0.0.1';
   if (!['localhost', '127.0.0.1', '::1'].includes(host) && !process.env.OSPREY_API_KEY)
     throw new Error('Set OSPREY_API_KEY before binding a network interface');
@@ -107,9 +122,9 @@ export async function main(args: string[]) {
   if (!Number.isSafeInteger(timeout) || timeout < RATE_POLL_INTERVAL) throw new Error('Invalid OSPREY_MISSED_CYCLES');
   const webhook = process.env.OSPREY_WEBHOOK_URL ? new URL(process.env.OSPREY_WEBHOOK_URL) : null;
   const path = resolve(process.env.OSPREY_STATE ?? `.osprey/${mode}.sqlite`);
-  if (command === 'testnet-guard' && !existsSync(path)) throw new Error('Start the testnet runner first');
-  const guard = command === 'testnet-guard'
-    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY, process.env.OSPREY_ACCOUNT_ADDRESS) : null;
+  if (isGuard && !existsSync(path)) throw new Error(`Start the ${mode} runner first`);
+  const guard = isGuard
+    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY, process.env.OSPREY_ACCOUNT_ADDRESS, mode as 'testnet' | 'live') : null;
   if (guard) delete process.env.OSPREY_AGENT_PRIVATE_KEY;
   const hours = Number(process.env.OSPREY_OUTAGE_HOURS ?? 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > 360) throw new Error('OSPREY_OUTAGE_HOURS must be 1..360');
@@ -120,18 +135,21 @@ export async function main(args: string[]) {
     const response = await fetch(webhook, { method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error('Webhook rejected event');
-  }, Date.now(), true, event => console.log(JSON.stringify(event)), mode);
+  }, Date.now(), mode !== 'live' /* live never starts armed: arm, then enable */, event => console.log(JSON.stringify(event)), mode);
   if (command === 'verify-testnet') {
     try { await verifyTestnet(runner, extra); } finally { runner.db.close(); }
     return;
   }
   // Venue-backed: refuse to start until the venue facts are verified for this account.
   let venue: LiveVenue | undefined;
-  if (mode === 'testnet' && command !== 'testnet-guard') {
+  if (mode === 'testnet' && !isGuard) {
     const { account, signer } = await venueCredentials();
     const gap = verificationGap(runner.verifications(VERIFY_NETWORK), account);
     if (gap) { runner.db.close(); throw new Error('Testnet runner refused: ' + gap); }
     venue = liveVenue(account, signer);
+  } else if (mode === 'live' && !isGuard) {
+    const { account, signer } = await venueCredentials();
+    venue = liveVenue(account, signer, caps);
   }
   const outage = new OutageCache(hours);
   let watching: Promise<void> | undefined;

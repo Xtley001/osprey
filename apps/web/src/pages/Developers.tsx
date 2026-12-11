@@ -81,6 +81,7 @@ const ENDPOINTS: Endpoint[] = [
   { method: 'POST', path: '/v1/engine/arm',     auth: true,  desc: 'Arm the engine (required before enable).' },
   { method: 'POST', path: '/v1/engine/enable',  auth: true,  desc: 'Start the auto-trader cycle.' },
   { method: 'POST', path: '/v1/engine/disable', auth: true,  desc: 'Stop the auto-trader.' },
+  { method: 'POST', path: '/v1/engine/acknowledge', auth: true, desc: 'Acknowledge a reconciliation mismatch (testnet/live) and resume entries.' },
   { method: 'WS',   path: '/v1/stream',         auth: false, desc: 'WebSocket stream of live rate updates.' },
 ];
 
