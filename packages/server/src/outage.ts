@@ -82,13 +82,25 @@ export class OutageCache {
 }
 
 export function outageCapacity(venue: FakeHyperliquid, moves: Record<string, number>, coin: string) {
-  let available = venue.accountValue();
+  return outageCapacityFor(venue.accountValue(),
+    [...venue.perpPositions].map(([symbol, pos]) => ({ coin: symbol, notional: Math.abs(pos.szi) * venue.perp(symbol).mark })),
+    moves, symbol => venue.perp(symbol).maxLeverage, coin, venue.fees.perpTaker);
+}
+
+/**
+ * Largest new short (USDC notional) the perp margin can carry through the
+ * worst outage-window rise of every open short plus the new one. Coins
+ * without a known move cost infinite margin: they can be held, never added.
+ */
+export function outageCapacityFor(accountValue: number, held: Array<{ coin: string; notional: number }>,
+  moves: Record<string, number>, maxLeverage: (coin: string) => number, coin: string, perpTaker: number) {
   function cost(symbol: string) {
     const rise = moves[symbol];
-    if (!(rise >= 0 && Number.isFinite(rise))) return Infinity;
-    return rise + (1 + rise) / (2 * venue.perp(symbol).maxLeverage);
+    const lev = maxLeverage(symbol);
+    if (!(rise >= 0 && Number.isFinite(rise)) || !(lev > 0)) return Infinity;
+    return rise + (1 + rise) / (2 * lev);
   }
-  for (const [symbol, pos] of venue.perpPositions)
-    available -= Math.abs(pos.szi) * venue.perp(symbol).mark * cost(symbol);
-  return Math.max(0, available) / (cost(coin) + venue.fees.perpTaker + 0.001);
+  let available = accountValue;
+  for (const h of held) if (h.notional) available -= h.notional * cost(h.coin);
+  return Math.max(0, available) / (cost(coin) + perpTaker + 0.001);
 }

@@ -81,6 +81,8 @@ export interface FakeVenueConfig {
    * signed by `address`, as HL does for an unknown signer.
    */
   requireSigner?: { address: string; isTestnet: boolean };
+  /** Agent wallets the account has approved (served by `extraAgents`). */
+  agents?: { address: string; name?: string; validUntil?: number }[];
 }
 
 const L1_DOMAIN = { name: 'Exchange', version: '1', chainId: 1337, verifyingContract: '0x0000000000000000000000000000000000000000' };
@@ -99,7 +101,15 @@ export function recoverL1Signer(
 export interface FakeFill {
   coin: string; oid: number; side: 'B' | 'A'; px: number; sz: number;
   fee: number; crossed: boolean; time: number; closedPnl: number; isSpot: boolean;
+  /** Unique per fill, like HL's tid. */
+  tid?: number;
 }
+
+/** One funding payment to the account (userFunding). usdc > 0 = received. */
+export interface FakeFundingPayment { time: number; coin: string; usdc: number; szi: number; fundingRate: number }
+
+/** A non-funding ledger update (userNonFundingLedgerUpdates), HL delta shape. */
+export interface FakeLedgerUpdate { time: number; hash: string; delta: Record<string, unknown> }
 
 export interface FakeLiquidation { time: number; coins: string[]; accountValueBefore: number; realizedPnl: number }
 
@@ -194,6 +204,7 @@ export class FakeHyperliquid {
   readonly cumFundingPositiveMeans: 'paid' | 'received';
   readonly dexes: { name: string; perps: FakePerpConfig[] }[];
   readonly requireSigner?: { address: string; isTestnet: boolean };
+  readonly agents: { address: string; name?: string; validUntil?: number }[];
   /** Every /exchange action accepted, in order (for asserting what was signed and sent). */
   readonly actions: Record<string, unknown>[] = [];
 
@@ -206,6 +217,9 @@ export class FakeHyperliquid {
   readonly liquidations: FakeLiquidation[] = [];
   readonly rejects: { coin: string; error: string; time: number }[] = [];
   readonly fundingHistory = new Map<string, { time: number; fundingRate: string; premium: string }[]>();
+  readonly fundingPayments: FakeFundingPayment[] = [];
+  readonly ledgerUpdates: FakeLedgerUpdate[] = [];
+  private nextTid = 1;
 
   private nonces = new Set<number>();
   private nextOid = 1000;
@@ -222,6 +236,7 @@ export class FakeHyperliquid {
     this.leverage    = cfg.leverage ?? 20;
     this.cumFundingPositiveMeans = cfg.cumFundingPositiveMeans ?? 'paid';
     this.requireSigner = cfg.requireSigner;
+    this.agents = (cfg.agents ?? []).map(a => ({ ...a }));
     this.dexes = (cfg.dexes ?? []).map(d => ({ name: d.name, perps: d.perps.map(p => ({ ...p })) }));
     this.perpUsdc    = cfg.perpUsdc ?? 0;
     this.spotBalances.set('USDC', cfg.spotUsdc ?? 0);
@@ -268,6 +283,12 @@ export class FakeHyperliquid {
 
   setSpotBalance(token: string, amount: number): void { this.spotBalances.set(token, amount); }
 
+  /** A USDC deposit into the perp account, recorded in the ledger like HL's bridge deposit. */
+  deposit(usdc: number): void {
+    this.perpUsdc += usdc;
+    this.ledgerUpdates.push({ time: Date.now(), hash: '0xdep' + this.ledgerUpdates.length, delta: { type: 'deposit', usdc: String(usdc) } });
+  }
+
   spotBalance(token: string): number { return this.spotBalances.get(token) ?? 0; }
 
   perpSzi(coin: string): number { return this.perpPositions.get(coin)?.szi ?? 0; }
@@ -285,6 +306,7 @@ export class FakeHyperliquid {
       const p = this.perp(coin);
       const paid = pos.szi * p.mark * p.funding;   // positive = account pays
       this.perpUsdc -= paid;
+      this.fundingPayments.push({ time: Date.now(), coin, usdc: -paid, szi: pos.szi, fundingRate: p.funding });
       pos.sinceOpen += paid; pos.allTime += paid; pos.sinceChange += paid;
       const hist = this.fundingHistory.get(coin) ?? [];
       hist.push({ time: Date.now(), fundingRate: String(p.funding), premium: '0' });
@@ -383,7 +405,7 @@ export class FakeHyperliquid {
         this.spotBalances.set(base, roundTo(this.spotBalance(base) - sz, m.szDecimals));
         this.spotBalances.set('USDC', this.spotBalance('USDC') + notional - fee);
       }
-      this.fills.push({ coin: m.coin, oid, side: isBuy ? 'B' : 'A', px, sz, fee, crossed, time: Date.now(), closedPnl: 0, isSpot: true });
+      this.fills.push({ coin: m.coin, oid, side: isBuy ? 'B' : 'A', px, sz, fee, crossed, time: Date.now(), closedPnl: 0, isSpot: true, tid: this.nextTid++ });
       return null;
     }
 
@@ -425,7 +447,7 @@ export class FakeHyperliquid {
     if (pos.szi === 0) this.perpPositions.delete(coin);
     else this.perpPositions.set(coin, pos);
 
-    this.fills.push({ coin, oid, side: isBuy ? 'B' : 'A', px, sz, fee, crossed, time: Date.now(), closedPnl, isSpot: false });
+    this.fills.push({ coin, oid, side: isBuy ? 'B' : 'A', px, sz, fee, crossed, time: Date.now(), closedPnl, isSpot: false, tid: this.nextTid++ });
     return null;
   }
 
@@ -529,6 +551,12 @@ export class FakeHyperliquid {
           })),
         ];
       }
+      case 'meta':
+        return { universe: this.perps.map(p => ({ name: p.name, szDecimals: p.szDecimals, maxLeverage: p.maxLeverage })) };
+      case 'allMids':
+        // Perps by name, spot pairs by pair name ('@n' or a legacy name), as on HL.
+        return Object.fromEntries([...this.perps.map(p => [p.name, String(p.mark)]),
+          ...this.spotPairs.map(sp => [sp.name, String(sp.mid)])]);
       case 'spotMeta':
         return this.spotMetaBody();
       case 'clearinghouseState':
@@ -564,8 +592,21 @@ export class FakeHyperliquid {
           (f.time >= Number(body.startTime ?? 0) && f.time <= Number(body.endTime ?? Infinity))).map(f => ({
           coin: f.coin, px: String(f.px), sz: String(f.sz), side: f.side, time: f.time,
           oid: f.oid, crossed: f.crossed, fee: String(f.fee), closedPnl: String(f.closedPnl),
-          feeToken: 'USDC', dir: '', startPosition: '0', hash: '0x', tid: f.oid,
+          feeToken: 'USDC', dir: '', startPosition: '0', hash: '0x', tid: f.tid ?? f.oid,
         }));
+      case 'userFunding': {
+        const start = Number(body.startTime ?? 0), end = Number(body.endTime ?? Infinity);
+        return this.fundingPayments.filter(f => f.time >= start && f.time <= end).map(f => ({
+          time: f.time, hash: '0x' + '0'.repeat(64),
+          delta: { type: 'funding', coin: f.coin, usdc: String(f.usdc), szi: String(f.szi), fundingRate: String(f.fundingRate), nSamples: null },
+        }));
+      }
+      case 'extraAgents':
+        return this.agents.map(a => ({ address: a.address, name: a.name ?? 'osprey', validUntil: a.validUntil ?? Date.now() + 86400000 * 180 }));
+      case 'userNonFundingLedgerUpdates': {
+        const start = Number(body.startTime ?? 0), end = Number(body.endTime ?? Infinity);
+        return this.ledgerUpdates.filter(u => u.time >= start && u.time <= end);
+      }
       case 'l2Book': {
         const coin = String(body.coin);
         const asset = this.assetForCoin(coin);
@@ -693,12 +734,14 @@ export class FakeHyperliquid {
       case 'usdClassTransfer': {
         const amount = parseFloat(String(action.amount));
         const toPerp = Boolean(action.toPerp);
+        this.ledgerUpdates.push({ time: Date.now(), hash: '0xcls' + this.ledgerUpdates.length,
+          delta: { type: 'accountClassTransfer', usdc: String(amount), toPerp } });
         if (toPerp) {
-          if (this.spotBalance('USDC') < amount) return { status: 'err', response: 'Insufficient balance' };
+          if (this.spotBalance('USDC') < amount) { this.ledgerUpdates.pop(); return { status: 'err', response: 'Insufficient balance' }; }
           this.spotBalances.set('USDC', this.spotBalance('USDC') - amount);
           this.perpUsdc += amount;
         } else {
-          if (this.accountValue() - this.marginUsed() < amount) return { status: 'err', response: 'Insufficient balance' };
+          if (this.accountValue() - this.marginUsed() < amount) { this.ledgerUpdates.pop(); return { status: 'err', response: 'Insufficient balance' }; }
           this.perpUsdc -= amount;
           this.spotBalances.set('USDC', this.spotBalance('USDC') + amount);
         }
