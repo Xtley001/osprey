@@ -322,6 +322,10 @@ export function computePositionNetFunding(params: {
   fundingRateHr:  number;
   hoursHeld:      number;
   fees:           OspreyFees;
+  /** Entry fees the venue actually charged (from userFills). Omit only when unknown. */
+  actualEntryFees?: number;
+  /** Exit fees the venue actually charged, once the position is closed. */
+  actualExitFees?:  number;
 }): {
   grossFunding:  number;
   entryFees:     number;
@@ -330,19 +334,14 @@ export function computePositionNetFunding(params: {
   netFunding:    number;
   feeAdjustedRate: number;  // effective hourly rate after all fees
 } {
-  const { perpNotional, spotNotional, fundingRateHr, hoursHeld, fees } = params;
+  const { perpNotional, spotNotional, fundingRateHr, hoursHeld, fees, actualEntryFees, actualExitFees } = params;
 
   const grossFunding = perpNotional * fundingRateHr * hoursHeld;
 
-  // Entry: both legs as maker (Alo post-only orders)
-  const perpEntryFee = perpNotional * fees.perpMaker;
-  const spotEntryFee = spotNotional * fees.spotMaker;
-  const entryFees    = perpEntryFee + spotEntryFee;
-
-  // Exit: both legs as taker (Ioc for guaranteed fill)
-  const perpExitFee  = perpNotional * fees.perpTaker;
-  const spotExitFee  = spotNotional * fees.spotTaker;
-  const exitFees     = perpExitFee + spotExitFee;
+  // Actual fees when known. Otherwise estimate: entry maker on both legs (the
+  // best case; maker-first falls back to taker), exit taker on both legs.
+  const entryFees = actualEntryFees ?? perpNotional * fees.perpMaker + spotNotional * fees.spotMaker;
+  const exitFees  = actualExitFees  ?? perpNotional * fees.perpTaker + spotNotional * fees.spotTaker;
 
   const totalFees    = entryFees + exitFees;
   const netFunding   = grossFunding - totalFees;

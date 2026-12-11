@@ -7,7 +7,7 @@
 [![Tests](https://img.shields.io/badge/tests-164_passing-22c55e?style=flat-square)](./TESTING.md)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](./LICENSE)
 
-Osprey scans every Hyperliquid perpetual every minute, scores funding rate opportunities, and runs a portfolio of 20–100 delta-neutral positions simultaneously — collecting funding payments every hour with near-zero directional exposure. For the engine mechanics and financial math, see [INTERNALS.md](./INTERNALS.md).
+Osprey scans every Hyperliquid perpetual (main dex and builder-deployed HIP-3 dexes) every 30 seconds, scores funding rate opportunities, and runs a portfolio of 20–100 delta-neutral positions simultaneously — collecting funding payments every hour with near-zero directional exposure. For the engine mechanics and financial math, see [INTERNALS.md](./INTERNALS.md).
 
 ## Quickstart
 

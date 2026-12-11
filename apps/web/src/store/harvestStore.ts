@@ -25,6 +25,7 @@ import {
   enterPosition,
   exitPosition,
   HyperliquidExchange,
+  FillRecorder,
   DEFAULT_EXEC_OPTIONS,
   type ExecOptions,
   type ExchangeClient,
@@ -240,14 +241,15 @@ export const useHarvestStore = create<HarvestStore>()(
         set(s => ({ log: [{ id: _logId++, timestamp: Date.now(), type, symbol, message }, ...s.log] }));
 
       // One exchange per cycle, built lazily on the first action that trades.
-      let exchange: ExchangeClient | null = null;
+      // Wrapped in a FillRecorder so fees are read from the venue's fills (P1-8).
+      let exchange: FillRecorder | null = null;
       let signerError: string | null = null;
-      const getExchange = async (): Promise<ExchangeClient | null> => {
+      const getExchange = async (): Promise<FillRecorder | null> => {
         if (exchange || signerError) return exchange;
         if (!wallet.address) { signerError = 'no wallet address'; return null; }
         const r = await resolveSigner(wallet);
         if ('error' in r) { signerError = r.error; return null; }
-        exchange = new HyperliquidExchange(wallet.address, r.signer);
+        exchange = new FillRecorder(new HyperliquidExchange(wallet.address, r.signer));
         return exchange;
       };
       const signerMessage = (prefix: string) =>
@@ -255,9 +257,12 @@ export const useHarvestStore = create<HarvestStore>()(
         : signerError === 'none'        ? `${prefix}: no signer available — configure Agent Key or connect browser wallet`
         : `${prefix}: failed to build signer (${signerError})`;
 
-      const bookExitTotals = (pos: Position | undefined) => {
+      /** Book a closed position. exitFees: actual fees of the closing orders; null = venue
+       *  could not report fills, so the taker estimate is used. */
+      const bookExitTotals = (pos: Position | undefined, exitFees: number | null) => {
         if (!pos) return;
-        const totalFees = pos.feesPaid + pos.notional * (fees.perpTaker + (hedge ? fees.spotTaker : 0));
+        const exitCost = exitFees ?? pos.notional * (fees.perpTaker + (hedge ? fees.spotTaker : 0));
+        const totalFees = pos.feesPaid + exitCost;
         set(s => ({ totalAutoEarned: s.totalAutoEarned + pos.fundingEarned, totalAutoFees: s.totalAutoFees + totalFees }));
         return pos.fundingEarned - totalFees;
       };
@@ -266,26 +271,32 @@ export const useHarvestStore = create<HarvestStore>()(
       const recordEntry = (
         symbol: string, pair: { price: number; currentRate: number },
         perpSz: number, spotSz: number, avgPx: number | null, status: 'OPEN' | 'UNHEDGED',
+        actualFees: number | null, spotAvgPx: number | null = null,
       ) => {
         const px = avgPx ?? pair.price;
         const notional = perpSz * px;
         usePositionStore.getState().openPosition({
           symbol, entryTime: Date.now(), entryPrice: px, entryRate: pair.currentRate,
           notional, fundingEarned: 0,
-          feesPaid: notional * fees.perpMaker + spotSz * px * fees.spotMaker,
+          // Fees the venue charged; the maker estimate only if fills are unavailable.
+          feesPaid: actualFees ?? notional * fees.perpMaker + spotSz * px * fees.spotMaker,
+          ...(spotAvgPx ? { spotEntryPrice: spotAvgPx } : {}),
           currentPrice: pair.price, currentRate: pair.currentRate, hedgeDrift: 0, hoursHeld: 0,
           coinQty: hedge ? spotSz : 0, status,
         });
       };
 
       /** exitPosition, with a thrown error (venue unreachable mid-exit) reported as not closed. */
-      const safeExit = async (ex: ExchangeClient, coin: string, hedgeQty: number | undefined):
-        Promise<{ status: 'closed' } | { status: 'unhedged'; spotSz?: number; reason: string }> => {
+      const safeExit = async (ex: FillRecorder, coin: string, hedgeQty: number | undefined):
+        Promise<({ status: 'closed' } | { status: 'unhedged'; spotSz?: number; reason: string }) & { fees: number | null }> => {
+        ex.begin();
+        let r: { status: 'closed' } | { status: 'unhedged'; spotSz?: number; reason: string };
         try {
-          return await exitPosition(ex, { coin, hedge, hedgeQty }, HARVEST_EXEC_OPTIONS);
+          r = await exitPosition(ex, { coin, hedge, hedgeQty }, HARVEST_EXEC_OPTIONS);
         } catch (e) {
-          return { status: 'unhedged', reason: `venue error during exit: ${e instanceof Error ? e.message : String(e)}` };
+          r = { status: 'unhedged', reason: `venue error during exit: ${e instanceof Error ? e.message : String(e)}` };
         }
+        return { ...r, fees: await ex.takeFees() };
       };
       /** Keep tracking a position whose exit didn't finish; retried every cycle. */
       const markUnhedged = (id: string, spotLeft: number | undefined) =>
@@ -299,7 +310,7 @@ export const useHarvestStore = create<HarvestStore>()(
         const r = await safeExit(ex, pos.symbol, hedgeQtyOf(pos));
         if (r.status === 'closed') {
           usePositionStore.getState().closePosition(pos.id);
-          bookExitTotals(pos);
+          bookExitTotals(pos, r.fees);
           log('EXIT', pos.symbol, `Unhedged ${pos.symbol} position flattened`);
         } else {
           if (r.spotSz !== undefined) usePositionStore.getState().updatePosition(pos.id, { coinQty: r.spotSz });
@@ -324,14 +335,18 @@ export const useHarvestStore = create<HarvestStore>()(
           if (cut > 0) log('REBALANCE', '', `Margin buffer low — reducing all positions by ${(cut * 100).toFixed(1)}% on both legs`);
           for (const pos of tracked) {
             try {
+              ex.begin();
               const r = cut > 0
                 ? await reducePosition(ex, { coin: pos.symbol, fraction: cut, hedgeQty: pos.coinQty }, HARVEST_EXEC_OPTIONS)
                 : await reconcileHedge(ex, { coin: pos.symbol, hedgeQty: pos.coinQty }, HARVEST_EXEC_OPTIONS);
+              const repairFees = await ex.takeFees();
               if (r.perpSz === 0 && r.spotSz === 0) {
                 usePositionStore.getState().closePosition(pos.id);
-                bookExitTotals(pos);
+                bookExitTotals(pos, repairFees ?? 0);
                 log('INFO', pos.symbol, `${pos.symbol}: nothing left on the venue — position closed`);
-              } else if (r.spotSz !== pos.coinQty) {
+              } else {
+                if (repairFees) usePositionStore.getState().updatePosition(pos.id, { feesPaid: pos.feesPaid + repairFees });
+                if (r.spotSz === pos.coinQty) continue;
                 const px = pos.entryPrice;
                 usePositionStore.getState().updatePosition(pos.id, { coinQty: r.spotSz, notional: r.perpSz * px });
                 if (pos.coinQty !== undefined) log('REBALANCE', pos.symbol, `Hedge reconciled: ${r.perpSz} perp / ${r.spotSz} spot`);
@@ -364,6 +379,7 @@ export const useHarvestStore = create<HarvestStore>()(
           return false;
         }
         const ex = (await getExchange())!;
+        ex.begin();
         let r: Awaited<ReturnType<typeof enterPosition>>;
         try {
           // Errors after the first order are returned as 'unhedged' by the executor;
@@ -374,12 +390,15 @@ export const useHarvestStore = create<HarvestStore>()(
           return false;
         }
         if (r.status === 'failed') {
+          // A failed entry can still have paid fees (perp filled, then unwound).
+          const wasted = await ex.takeFees();
+          if (wasted) set(s => ({ totalAutoFees: s.totalAutoFees + wasted }));
           log(failType, symbol, `${context}entry failed: ${r.reason}`);
           toast.error(`${symbol}: entry failed — ${r.reason}`);
           return false;
         }
         if (r.status === 'unhedged') {
-          recordEntry(symbol, pair, r.perpSz, r.spotSz, null, 'UNHEDGED');
+          recordEntry(symbol, pair, r.perpSz, r.spotSz, null, 'UNHEDGED', await ex.takeFees());
           // Live state decides what to sell when flattening (min(balance, |perp|)).
           const rec = usePositionStore.getState().positions.find(p => p.symbol === symbol && p.status === 'UNHEDGED');
           if (rec) usePositionStore.getState().updatePosition(rec.id, { coinQty: undefined });
@@ -387,7 +406,7 @@ export const useHarvestStore = create<HarvestStore>()(
           toast.error(`${symbol}: entry left an unhedged leg — flattening next cycle`);
           return false;
         }
-        recordEntry(symbol, pair, r.perpSz, r.spotSz, r.avgPx, 'OPEN');
+        recordEntry(symbol, pair, r.perpSz, r.spotSz, r.avgPx, 'OPEN', await ex.takeFees(), r.spotAvgPx);
         if (config.hedgeMode === 'external_spot') toast.info(`${symbol}: Perp short entered. Manage spot hedge on your external exchange.`);
         else if (config.hedgeMode === 'perp_only') toast.warning(`${symbol}: PERP ONLY — no hedge placed. Directional exposure is live.`);
         else toast.success(`Harvest entered ${symbol} · ${r.perpSz} perp / ${r.spotSz} spot · OI $${(pair.openInterest / 1e6).toFixed(1)}M`);
@@ -411,7 +430,7 @@ export const useHarvestStore = create<HarvestStore>()(
           }
           usePositionStore.getState().closePosition(action.positionId);
           startCooldown(action.symbol);
-          const net = bookExitTotals(pos);
+          const net = bookExitTotals(pos, r.fees);
           if (net !== undefined) toast.info(`Exit ${action.symbol} · Net $${net.toFixed(2)}`);
         }
 
@@ -444,7 +463,7 @@ export const useHarvestStore = create<HarvestStore>()(
           }
           usePositionStore.getState().closePosition(action.positionId);
           startCooldown(action.fromSymbol);
-          bookExitTotals(oldPos);
+          bookExitTotals(oldPos, r.fees);
           if (await enter(action.toSymbol, 'ROTATE_FAILED', `Rotated out of ${action.fromSymbol}; `)) {
             toast.success(`Rotated ${action.fromSymbol} → ${action.toSymbol} · +$${action.gain.toFixed(2)}/day`);
           }

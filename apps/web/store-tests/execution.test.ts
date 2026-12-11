@@ -186,7 +186,7 @@ describe('EXIT', () => {
 describe('P1-8 fees come from the venue fills', () => {
   const feesOf = (from: number) => venue.fills.slice(from).reduce((s, f) => s + f.fee, 0);
 
-  it.fails('an entry records the fees actually charged, not an assumed maker fee', async () => {
+  it('an entry records the fees actually charged, not an assumed maker fee', async () => {
     forceActions([{ type: 'ENTER', symbol: 'ETH' }]);
     await useHarvestStore.getState().runCycle();
     const [pos] = usePositionStore.getState().positions;
@@ -194,7 +194,7 @@ describe('P1-8 fees come from the venue fills', () => {
     expect(pos.feesPaid).toBeCloseTo(feesOf(0), 10);
   });
 
-  it.fails('an exit books the fees actually charged on both legs', async () => {
+  it('an exit books the fees actually charged on both legs', async () => {
     const id = seedEthPosition();
     const before = useHarvestStore.getState().totalAutoFees;
     const firstFill = venue.fills.length;

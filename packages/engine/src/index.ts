@@ -36,3 +36,4 @@ export * from './utils/rateColor';
 export * from './exec/exchange';
 export * from './exec/executor';
 export * from './exec/hyperliquidExchange';
+export * from './exec/fillRecorder';

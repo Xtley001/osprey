@@ -184,7 +184,7 @@ const PairDetail: React.FC = () => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--sp-4)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)' }}>
             <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 28, color: 'var(--w-000)', letterSpacing: '-0.02em' }}>{symbol}</h1>
-            <Badge tone={pair?.category === 'TradFi' ? 'purple' : 'blue'}>{pair?.category ?? 'Crypto'}</Badge>
+            <Badge tone={pair?.category === 'HIP-3' ? 'purple' : 'blue'}>{pair?.category ?? 'Crypto'}</Badge>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-6)' }}>
             {pair && (

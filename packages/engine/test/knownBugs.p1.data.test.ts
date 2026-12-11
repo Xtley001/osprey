@@ -10,7 +10,7 @@ let venue: FakeHyperliquid;
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('P1-4 classifyTier', () => {
-  it.fails("returns 'sub' below the core tier", () => {
+  it("returns 'sub' below the core tier", () => {
     expect(classifyTier(RATE_TIERS.core * 0.5)).toBe('sub');
   });
   it("control: 'core' at the core tier", () => {
@@ -27,12 +27,12 @@ describe('P1-9 categories from perp dex metadata', () => {
     resetHyperliquidClient();
   });
 
-  it.fails('a validator-listed perp named like a HIP-1 spot token (PURR) is Crypto, not HIP-3', async () => {
+  it('a validator-listed perp named like a HIP-1 spot token (PURR) is Crypto, not HIP-3', async () => {
     const rates = await fetchFundingRates();
     expect(rates.find(r => r.symbol === 'PURR')?.category).toBe('Crypto');
   });
 
-  it.fails('builder-deployed perps are fetched with the dex param and labelled HIP-3', async () => {
+  it('builder-deployed perps are fetched with the dex param and labelled HIP-3', async () => {
     const rates = await fetchFundingRates();
     expect(rates.find(r => r.symbol === 'xyz:TSLA')).toMatchObject({ category: 'HIP-3', dex: 'xyz', currentRate: 0.0001 });
   });
@@ -45,7 +45,7 @@ describe('P1-9 categories from perp dex metadata', () => {
 });
 
 describe('P1-10 fundingHistory pagination', () => {
-  it.fails('returns every hour in the range, past the 500-row page cap', async () => {
+  it('returns every hour in the range, past the 500-row page cap', async () => {
     venue = standardVenue();
     vi.stubGlobal('fetch', venue.fetch);
     const start = Date.UTC(2026, 9, 1);

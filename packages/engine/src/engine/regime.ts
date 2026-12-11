@@ -25,7 +25,8 @@ export function detectRegime(
   prevRegime?: { label: RegimeLabel; since: number },
   now = Date.now(),
 ): { regime: RegimeState; nextPrevAvg: number; since: number } {
-  const top20 = [...allRates]
+  // Main-dex perps only: builder-dex (HIP-3) stocks and commodities have their own funding regimes.
+  const top20 = allRates.filter(r => !r.dex)
     .sort((a, b) => b.openInterest - a.openInterest)
     .slice(0, 20);
 

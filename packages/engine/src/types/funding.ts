@@ -2,19 +2,20 @@
 export type RateHeat = 'cold' | 'warm' | 'hot' | 'fire';
 
 /**
- * Categories matching Hyperliquid's own UI groupings.
- * - Crypto:     standard crypto perpetuals (BTC, ETH, SOL, DOGE, etc.)
- * - TradFi:     stocks, ETFs, commodities, private companies (NVDA, GOLD, SPACEX, etc.)
- * - HIP-3:      community-deployed perpetuals with custom fee structure
- * - Pre-launch: pairs in Dutch auction phase, not yet standard perps
+ * Categories, derived from venue metadata (see classifyPairCategory).
+ * - Crypto:     perps on Hyperliquid's main dex
+ * - HIP-3:      perps on builder-deployed dexes (perpDexs), incl. stocks and commodities
+ * - Pre-launch: main-dex pairs flagged isPrelaunch
  * - All:        filter-only sentinel — never assigned to a pair
  */
-export type Category = 'All' | 'Crypto' | 'TradFi' | 'HIP-3' | 'Pre-launch';
+export type Category = 'All' | 'Crypto' | 'HIP-3' | 'Pre-launch';
 export type SortKey = 'rate' | 'oi' | 'volume' | 'annualYield';
 
 export interface FundingRate {
   symbol: string;
   category: Exclude<Category, 'All'>;
+  /** Builder dex name for HIP-3 perps ("xyz"); absent on the main dex. */
+  dex?: string;
   price: number;
   change24h: number;
   currentRate: number;      // hourly % as decimal (0.0007 = 0.07%/hr)

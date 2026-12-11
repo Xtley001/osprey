@@ -9,7 +9,7 @@ import {
 import { roundSz } from '../api/marketMetadata';
 import {
   classifyHlOrderError,
-  type Book, type ExchangeClient, type Market, type OrderAck, type OrderRequest, type OrderState,
+  type Book, type ExchangeClient, type Market, type OrderAck, type OrderRequest, type OrderState, type VenueFill,
 } from './exchange';
 
 interface L2Level { px: string; sz: string }
@@ -98,6 +98,17 @@ export class HyperliquidExchange implements ExchangeClient {
       accountValue:      parseFloat(d.marginSummary?.accountValue ?? '0') || 0,
       maintenanceMargin: parseFloat(d.crossMaintenanceMarginUsed ?? '0') || 0,
     };
+  }
+
+  async userFills(startTime: number): Promise<VenueFill[]> {
+    const d = await hlInfo<Array<Record<string, unknown>>>({ type: 'userFillsByTime', user: this.address, startTime });
+    if (!Array.isArray(d)) throw new Error('userFillsByTime: unexpected response');
+    return d.map(f => ({
+      oid: Number(f.oid), coin: String(f.coin), px: parseFloat(String(f.px)), sz: parseFloat(String(f.sz)),
+      side: f.side === 'B' ? 'B' : 'A', fee: parseFloat(String(f.fee ?? '0')) || 0,
+      feeToken: String(f.feeToken ?? 'USDC'), time: Number(f.time), crossed: !!f.crossed,
+      closedPnl: parseFloat(String(f.closedPnl ?? '0')) || 0,
+    }));
   }
 
   hasSpotHedge(coin: string): Promise<boolean> { return this.client.hasSpotHedge(coin); }

@@ -35,7 +35,8 @@ export const ENABLE_REAL_TRADING  = readEnv('VITE_ENABLE_REAL_TRADING')  === 'tr
 export const ENABLE_AGENT_KEYS    = readEnv('VITE_ENABLE_AGENT_KEYS')    !== 'false';
 export const WALLETCONNECT_PROJECT = readEnv('VITE_WALLETCONNECT_PROJECT_ID') ?? '';
 
-export const RATE_POLL_INTERVAL = 30_000;   // 30s — aggressive polling for live-only operation
+/** The one poll interval: web scanner, harvest cycle, runner and SSE stream (README, INTERNALS). */
+export const RATE_POLL_INTERVAL = 30_000;
 export const MIN_OI_THRESHOLD   = 1_000_000;
 export const ROTATION_THRESHOLD = 0.00003;
 
@@ -52,7 +53,7 @@ export function classifyTier(rate: number): 'sub' | 'core' | 'elevated' | 'hot' 
   if (rate >= RATE_TIERS.hot)      return 'hot';
   if (rate >= RATE_TIERS.elevated) return 'elevated';
   if (rate >= RATE_TIERS.core)     return 'core';
-  return 'core';
+  return 'sub';
 }
 
 export const DEFAULT_STRATEGY = {
@@ -68,24 +69,18 @@ export const DEFAULT_STRATEGY = {
 } as const;
 
 // ── Pair categorisation ───────────────────────────────────────────────────────
-export const TRADFI_PAIRS = new Set([
-  'NVDA','AAPL','GOOGL','GOOG','TSLA','AMZN','MSFT','META','NFLX',
-  'AMD','INTC','COIN','MSTR','PLTR','BABA','ORCL','UBER','SNAP',
-  'SPACEX','GOLD','SILVER','WTIOIL','NATGAS','COPPER','SPY','QQQ','DXY','TSM','USAR',
-]);
-
-export const HIP3_PAIRS = new Set([
-  'MAVIA','PURR','HFUN','JEFF','TRUMP','MELANIA','LAYER',
-]);
-
-export const PRELAUNCH_PAIRS = new Set<string>([]);
-
+/**
+ * Category from venue metadata, never from a symbol list. A perp on a
+ * builder-deployed dex (perpDexs, HIP-3; stocks and commodities live there)
+ * is 'HIP-3'. A perp on the main dex is 'Crypto', even if a HIP-1 spot token
+ * shares its name (PURR, HFUN): HIP-1 is a spot standard, not a perp class.
+ */
 export function classifyPairCategory(
-  symbol: string,
-  isPrelaunch = false
-): 'TradFi' | 'HIP-3' | 'Pre-launch' | 'Crypto' {
-  if (isPrelaunch || PRELAUNCH_PAIRS.has(symbol)) return 'Pre-launch';
-  if (TRADFI_PAIRS.has(symbol))  return 'TradFi';
-  if (HIP3_PAIRS.has(symbol))    return 'HIP-3';
+  _symbol: string,
+  isPrelaunch = false,
+  dex = '',
+): 'HIP-3' | 'Pre-launch' | 'Crypto' {
+  if (dex) return 'HIP-3';
+  if (isPrelaunch) return 'Pre-launch';
   return 'Crypto';
 }
