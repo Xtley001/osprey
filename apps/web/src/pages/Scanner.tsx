@@ -18,7 +18,7 @@ import { useBreakpoint } from '../hooks/useBreakpoint';
 import { PageHeader, Segmented, SkeletonRows, ErrorBanner } from '../components/ui';
 
 // Pre-launch removed from filter tabs (Phase 1)
-const CATEGORIES: Category[] = ['All', 'Crypto', 'TradFi', 'HIP-3'];
+const CATEGORIES: Category[] = ['All', 'Crypto', 'HIP-3'];
 
 type SortDir = 'desc' | 'asc';
 
@@ -203,8 +203,8 @@ const Scanner: React.FC = () => {
                       <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: 13 }}>{pair.symbol}</span>
                       <span style={{
                         fontSize: 9, padding: '1px 5px', borderRadius: 'var(--r-sm)',
-                        background: pair.category === 'TradFi' ? 'rgba(155,109,255,0.15)' : 'rgba(91,141,238,0.1)',
-                        color: pair.category === 'TradFi' ? 'var(--accent-purple)' : 'var(--accent-blue)',
+                        background: pair.category === 'HIP-3' ? 'rgba(155,109,255,0.15)' : 'rgba(91,141,238,0.1)',
+                        color: pair.category === 'HIP-3' ? 'var(--accent-purple)' : 'var(--accent-blue)',
                       }}>{pair.category}</span>
                     </div>
                   </td>

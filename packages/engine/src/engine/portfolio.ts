@@ -58,8 +58,7 @@ function scoreForAllocation(p: FundingRate): number {
   const rateScore  = p.currentRate * 10_000;
   const oiScore    = Math.log10(Math.max(p.openInterest, 1)) / 10;
   const heatScore  = ({ fire: 4, hot: 3, warm: 2, cold: 1 } as Record<string, number>)[p.heat] / 10 || 0.1;
-  const categoryPenalty = p.category === 'TradFi' ? 0.8
-                         : p.category === 'HIP-3'  ? 0.7
+  const categoryPenalty = p.category === 'HIP-3'  ? 0.7
                          : 1.0;
   return (rateScore + oiScore + heatScore) * categoryPenalty;
 }

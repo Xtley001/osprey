@@ -144,86 +144,128 @@ interface HLAssetCtx {
 
 // ── Live rates ───────────────────────────────────────────────────────────────
 
-export async function fetchFundingRates(client: HyperliquidClient = defaultClient): Promise<FundingRate[]> {
-  const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
+async function postInfo(body: Record<string, unknown>): Promise<Response> {
+  return fetchWithTimeout(`${HL_REST_URL}/info`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'metaAndAssetCtxs' }),
+    body: JSON.stringify(body),
   });
+}
 
+/** metaAndAssetCtxs for one dex ('' = main dex). Throws on a bad response. */
+async function fetchDexAssets(dex: string): Promise<{ universe: HLAsset[]; ctxs: HLAssetCtx[] }> {
+  const res = await postInfo(dex ? { type: 'metaAndAssetCtxs', dex } : { type: 'metaAndAssetCtxs' });
   if (!res.ok) {
     throw new Error(`Hyperliquid API error ${res.status}: ${res.statusText}`);
   }
-
   const raw = await res.json();
   if (!Array.isArray(raw) || raw.length < 2) {
     throw new Error('Hyperliquid API returned unexpected response shape');
   }
-
   const meta: { universe: HLAsset[] } = raw[0];
-  const assetCtxs: HLAssetCtx[] = raw[1];
-
-  if (!Array.isArray(meta.universe) || !Array.isArray(assetCtxs)) {
+  const ctxs: HLAssetCtx[] = raw[1];
+  if (!Array.isArray(meta?.universe) || !Array.isArray(ctxs)) {
     throw new Error('Hyperliquid API: universe or assetCtxs missing');
   }
+  return { universe: meta.universe, ctxs };
+}
 
-  client.ingestPerpUniverse(meta.universe);
+/** Builder-deployed perp dex names from perpDexs (entry 0 is the main dex, null). */
+export async function fetchPerpDexNames(): Promise<string[]> {
+  const res = await postInfo({ type: 'perpDexs' });
+  if (!res.ok) throw new Error(`perpDexs: HTTP ${res.status}`);
+  const raw = await res.json();
+  if (!Array.isArray(raw)) throw new Error('perpDexs: unexpected response');
+  return raw.filter((d): d is { name: string } => !!d && typeof d.name === 'string' && d.name !== '').map(d => d.name);
+}
 
-  return meta.universe.map((asset, i): FundingRate => {
-    const ctx = assetCtxs[i];
-    const rate  = parseFloat(ctx.funding   ?? '0');
-    const price = parseFloat(ctx.markPx    ?? ctx.midPx ?? '0');
-    const prev  = parseFloat(ctx.prevDayPx ?? '0');
-    const oi    = parseFloat(ctx.openInterest ?? '0') * price;
-    const vol   = parseFloat(ctx.dayNtlVlm   ?? '0');
-    const change24h = prev > 0 ? ((price - prev) / prev) * 100 : 0;
-    const heat  = classifyRate(rate);
+function toFundingRate(asset: HLAsset, ctx: HLAssetCtx | undefined, dex: string): FundingRate {
+  const rate  = parseFloat(ctx?.funding   ?? '0');
+  const price = parseFloat(ctx?.markPx    ?? ctx?.midPx ?? '0');
+  const prev  = parseFloat(ctx?.prevDayPx ?? '0');
+  const oi    = parseFloat(ctx?.openInterest ?? '0') * price;
+  const vol   = parseFloat(ctx?.dayNtlVlm   ?? '0');
+  const change24h = prev > 0 ? ((price - prev) / prev) * 100 : 0;
+  // Builder-dex names come back prefixed ("xyz:TSLA"); keep that form.
+  const symbol = dex && !asset.name.startsWith(dex + ':') ? `${dex}:${asset.name}` : asset.name;
+  return {
+    symbol,
+    category:         classifyPairCategory(symbol, !!asset.isPrelaunch, dex),
+    ...(dex ? { dex } : {}),
+    price,
+    change24h,
+    currentRate:      rate,
+    rate8hEquiv:      rate * 8,
+    annualYield:      rate * 8760,
+    openInterest:     oi,
+    volume24h:        vol,
+    heat:             classifyRate(rate),
+    trend:            'stable',
+    persistenceHours: 0,    // populated by scannerStore after history fetch
+    sparkline7d:      [],   // populated by scannerStore after history fetch
+  };
+}
 
-    return {
-      symbol:           asset.name,
-      category:         classifyPairCategory(asset.name, !!asset.isPrelaunch),
-      price,
-      change24h,
-      currentRate:      rate,
-      rate8hEquiv:      rate * 8,
-      annualYield:      rate * 8760,
-      openInterest:     oi,
-      volume24h:        vol,
-      heat,
-      trend:            'stable',
-      persistenceHours: 0,    // populated by scannerStore after history fetch
-      sparkline7d:      [],   // populated by scannerStore after history fetch
-    };
-  });
+/**
+ * Funding snapshot for the main dex and every builder-deployed (HIP-3) dex.
+ * Only main-dex perps are registered for trading. A failing builder dex (or
+ * perpDexs itself) drops those rows, never the main dex.
+ */
+export async function fetchFundingRates(client: HyperliquidClient = defaultClient): Promise<FundingRate[]> {
+  const [main, dexes] = await Promise.all([
+    fetchDexAssets(''),
+    fetchPerpDexNames().catch((e: unknown) => {
+      console.warn('[fetchFundingRates] perpDexs failed:', e instanceof Error ? e.message : String(e));
+      return [] as string[];
+    }),
+  ]);
+  client.ingestPerpUniverse(main.universe);
+  const rates = main.universe.map((asset, i) => toFundingRate(asset, main.ctxs[i], ''));
+  const builder = await Promise.allSettled(dexes.map(async dex => ({ dex, ...(await fetchDexAssets(dex)) })));
+  for (const r of builder) {
+    if (r.status !== 'fulfilled') continue;
+    const { dex, universe, ctxs } = r.value;
+    universe.forEach((asset, i) => rates.push(toFundingRate(asset, ctxs[i], dex)));
+  }
+  return rates;
 }
 
 // ── Funding rate history ─────────────────────────────────────────────────────
 
+/** HL returns at most this many rows per fundingHistory request (checked 2026-12-11). */
+export const FUNDING_HISTORY_PAGE_LIMIT = 500;
+const MAX_HISTORY_PAGES = 100;
+
+/**
+ * Settled funding for [startTime, endTime], oldest first. HL caps each
+ * response, so this pages forward from the last row's time.
+ */
 export async function fetchFundingHistory(
   symbol: string,
   startTime?: number,
   endTime?: number
 ): Promise<FundingEvent[]> {
   const end   = endTime   ?? Date.now();
-  const start = startTime ?? end - 72 * 3_600_000;
+  let   start = startTime ?? end - 72 * 3_600_000;
+  const out: FundingEvent[] = [];
 
-  const res = await fetchWithTimeout(`${HL_REST_URL}/info`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'fundingHistory', coin: symbol, startTime: start, endTime: end }),
-  });
+  for (let page = 0; page < MAX_HISTORY_PAGES && start <= end; page++) {
+    const res = await postInfo({ type: 'fundingHistory', coin: symbol, startTime: start, endTime: end });
+    if (!res.ok) throw new Error(`fundingHistory API error ${res.status} for ${symbol}`);
+    const data = await res.json();
+    if (!Array.isArray(data)) throw new Error(`fundingHistory: unexpected response for ${symbol}`);
+    let last = -Infinity;
+    for (const d of data as { time: number; fundingRate: string; coin: string }[]) {
+      if (out.length && d.time <= out[out.length - 1].timestamp) continue;   // page overlap
+      out.push({ timestamp: d.time, rate: parseFloat(d.fundingRate), symbol: d.coin ?? symbol });
+      last = Math.max(last, d.time);
+    }
+    if (data.length < FUNDING_HISTORY_PAGE_LIMIT || !Number.isFinite(last)) break;
+    start = last + 1;
+  }
 
-  if (!res.ok) throw new Error(`fundingHistory API error ${res.status} for ${symbol}`);
-
-  const data = await res.json();
-  if (!Array.isArray(data)) throw new Error(`fundingHistory: unexpected response for ${symbol}`);
-  if (data.length === 0) throw new Error(`fundingHistory: no data returned for ${symbol} in requested range`);
-
-  return data.map((d: { time: number; fundingRate: string; coin: string }) => ({
-    timestamp: d.time,
-    rate:      parseFloat(d.fundingRate),
-    symbol:    d.coin ?? symbol,
-  }));
+  if (out.length === 0) throw new Error(`fundingHistory: no data returned for ${symbol} in requested range`);
+  return out;
 }
 
 // ── OHLCV candles ────────────────────────────────────────────────────────────

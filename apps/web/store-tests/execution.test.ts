@@ -182,3 +182,25 @@ describe('EXIT', () => {
     expect(venue.fills).toHaveLength(0);
   });
 });
+
+describe('P1-8 fees come from the venue fills', () => {
+  const feesOf = (from: number) => venue.fills.slice(from).reduce((s, f) => s + f.fee, 0);
+
+  it('an entry records the fees actually charged, not an assumed maker fee', async () => {
+    forceActions([{ type: 'ENTER', symbol: 'ETH' }]);
+    await useHarvestStore.getState().runCycle();
+    const [pos] = usePositionStore.getState().positions;
+    expect(feesOf(0)).toBeGreaterThan(0);
+    expect(pos.feesPaid).toBeCloseTo(feesOf(0), 10);
+  });
+
+  it('an exit books the fees actually charged on both legs', async () => {
+    const id = seedEthPosition();
+    const before = useHarvestStore.getState().totalAutoFees;
+    const firstFill = venue.fills.length;
+    forceActions([{ type: 'EXIT', positionId: id, symbol: 'ETH', reason: 'test' }]);
+    await useHarvestStore.getState().runCycle();
+    expect(usePositionStore.getState().positions).toHaveLength(0);
+    expect(useHarvestStore.getState().totalAutoFees - before).toBeCloseTo(feesOf(firstFill), 10);
+  });
+});

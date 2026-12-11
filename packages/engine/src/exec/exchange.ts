@@ -42,6 +42,21 @@ export interface OrderState {
 
 export interface Book { bid: number; ask: number }
 
+/** One fill as the venue reports it (HL userFills / userFillsByTime). */
+export interface VenueFill {
+  oid:      number;
+  coin:     string;
+  px:       number;
+  sz:       number;
+  side:     'B' | 'A';
+  /** Fee in feeToken units. */
+  fee:      number;
+  feeToken: string;
+  time:     number;
+  crossed:  boolean;
+  closedPnl: number;
+}
+
 export interface ExchangeClient {
   book(coin: string, market: Market): Promise<Book | null>;
   place(req: OrderRequest): Promise<OrderAck>;
@@ -58,6 +73,8 @@ export interface ExchangeClient {
   roundSize(coin: string, market: Market, sz: number): Promise<number>;
   /** Perp account value and the maintenance margin it must stay above. */
   marginState(): Promise<{ accountValue: number; maintenanceMargin: number }>;
+  /** Fills since startTime (ms), if the venue reports them. Used for actual fees. */
+  userFills?(startTime: number): Promise<VenueFill[]>;
 }
 
 /** Map Hyperliquid's documented error texts to a kind. Keep all text matching here. */

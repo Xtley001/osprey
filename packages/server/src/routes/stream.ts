@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { fetchFundingRates } from '@osprey/engine';
+import { fetchFundingRates, RATE_POLL_INTERVAL } from '@osprey/engine';
 
-const POLL_INTERVAL_MS = 30_000; // matches RATE_POLL_INTERVAL in @osprey/engine
+const POLL_INTERVAL_MS = RATE_POLL_INTERVAL;
 
 /**
  * Rate-update stream. One upstream poll loop per server process, fanned out

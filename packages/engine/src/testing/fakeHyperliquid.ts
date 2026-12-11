@@ -66,6 +66,12 @@ export interface FakeVenueConfig {
   fees?:       Partial<FakeFees>;
   minNotional?: number;
   cumFundingPositiveMeans?: 'paid' | 'received';
+  /**
+   * Builder-deployed (HIP-3) perp dexes. Served by `perpDexs` and by
+   * `metaAndAssetCtxs` with `dex`; names are "<dex>:<coin>" as on HL. Market
+   * data only: orders on these dexes are not simulated.
+   */
+  dexes?: { name: string; perps: FakePerpConfig[] }[];
 }
 
 export interface FakeFill {
@@ -109,6 +115,8 @@ type WireOrder = {
   t: { limit?: { tif: 'Alo' | 'Ioc' | 'Gtc' } };
 };
 
+/** HL returns at most this many rows per fundingHistory request (checked 2026-12-11). */
+export const FUNDING_HISTORY_PAGE = 500;
 const PERP_MAX_DECIMALS = 6;
 const SPOT_MAX_DECIMALS = 8;
 const SPOT_ASSET_OFFSET = 10_000;
@@ -162,6 +170,7 @@ export class FakeHyperliquid {
   readonly minNotional: number;
   readonly leverage:   number;
   readonly cumFundingPositiveMeans: 'paid' | 'received';
+  readonly dexes: { name: string; perps: FakePerpConfig[] }[];
 
   perpUsdc: number;
   readonly spotBalances = new Map<string, number>();
@@ -187,6 +196,7 @@ export class FakeHyperliquid {
     this.minNotional = cfg.minNotional ?? 10;
     this.leverage    = cfg.leverage ?? 20;
     this.cumFundingPositiveMeans = cfg.cumFundingPositiveMeans ?? 'paid';
+    this.dexes = (cfg.dexes ?? []).map(d => ({ name: d.name, perps: d.perps.map(p => ({ ...p })) }));
     this.perpUsdc    = cfg.perpUsdc ?? 0;
     this.spotBalances.set('USDC', cfg.spotUsdc ?? 0);
   }
@@ -472,10 +482,15 @@ export class FakeHyperliquid {
 
   private info(body: Record<string, unknown>): unknown {
     switch (body.type) {
-      case 'metaAndAssetCtxs':
+      case 'perpDexs':
+        return [null, ...this.dexes.map(d => ({ name: d.name, fullName: d.name.toUpperCase(), deployer: '0x0' }))];
+      case 'metaAndAssetCtxs': {
+        const dex = typeof body.dex === 'string' ? body.dex : '';
+        const perps = dex ? this.dexes.find(d => d.name === dex)?.perps : this.perps;
+        if (!perps) return null;
         return [
-          { universe: this.perps.map(p => ({ name: p.name, szDecimals: p.szDecimals, maxLeverage: p.maxLeverage })) },
-          this.perps.map(p => ({
+          { universe: perps.map(p => ({ name: p.name, szDecimals: p.szDecimals, maxLeverage: p.maxLeverage })) },
+          perps.map(p => ({
             funding: String(p.funding),
             openInterest: String(p.openInterest ?? 0),
             prevDayPx: String(p.mark),
@@ -487,6 +502,7 @@ export class FakeHyperliquid {
             impactPxs: null,
           })),
         ];
+      }
       case 'spotMeta':
         return this.spotMetaBody();
       case 'clearinghouseState':
@@ -517,7 +533,9 @@ export class FakeHyperliquid {
         };
       }
       case 'userFills':
-        return this.fills.map(f => ({
+      case 'userFillsByTime':
+        return this.fills.filter(f => body.type === 'userFills' ||
+          (f.time >= Number(body.startTime ?? 0) && f.time <= Number(body.endTime ?? Infinity))).map(f => ({
           coin: f.coin, px: String(f.px), sz: String(f.sz), side: f.side, time: f.time,
           oid: f.oid, crossed: f.crossed, fee: String(f.fee), closedPnl: String(f.closedPnl),
           feeToken: 'USDC', dir: '', startPosition: '0', hash: '0x', tid: f.oid,
@@ -530,8 +548,15 @@ export class FakeHyperliquid {
         const sz = String(isFinite(depth) ? depth : 1_000_000);
         return { coin, time: Date.now(), levels: [[{ px: String(bid), sz, n: 1 }], [{ px: String(ask), sz, n: 1 }]] };
       }
-      case 'fundingHistory':
-        return this.fundingHistory.get(String(body.coin))?.map(h => ({ coin: body.coin, ...h })) ?? [];
+      case 'fundingHistory': {
+        // Oldest first from startTime, capped per request like HL.
+        const start = Number(body.startTime ?? 0), end = Number(body.endTime ?? Infinity);
+        return (this.fundingHistory.get(String(body.coin)) ?? [])
+          .filter(h => h.time >= start && h.time <= end)
+          .sort((a, b) => a.time - b.time)
+          .slice(0, FUNDING_HISTORY_PAGE)
+          .map(h => ({ coin: body.coin, ...h }));
+      }
       case 'candleSnapshot':
         return [];
       case 'userFees':

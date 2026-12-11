@@ -16,7 +16,7 @@ If only the perp leg is placed, the position is a naked short: when price moves 
 ## Data flow
 
 ```text
-HL REST API (every 60s)
+HL REST API (every 30s, RATE_POLL_INTERVAL)
   └→ scannerStore (pairs, rates, OI, heat)
       └→ HarvestService (triggers on lastUpdated change)
           └→ runHarvestCycle (engine/harvest.ts)
@@ -96,7 +96,7 @@ Osprey defaults to post-only (`Alo`) routing on entries and falls back to `Ioc` 
 
 ### Hourly settlement edge
 
-Hyperliquid pays funding every hour; Binance pays every 8 hours. The yield difference from settlement frequency alone is small (both converge near the continuous-compounding limit), but the capital-efficiency difference is real: earned funding is redeployable every hour instead of sitting idle for up to 8 — 24 reinvestment windows per day vs. 3. Osprey's regime signals and entry logic recalculate every minute to align with the 60-minute epoch.
+Hyperliquid pays funding every hour; Binance pays every 8 hours. The yield difference from settlement frequency alone is small (both converge near the continuous-compounding limit), but the capital-efficiency difference is real: earned funding is redeployable every hour instead of sitting idle for up to 8 — 24 reinvestment windows per day vs. 3. Osprey's regime signals and entry logic recalculate every 30 seconds (`RATE_POLL_INTERVAL`), well inside each 60-minute funding epoch.
 
 ## Rate tier system
 
