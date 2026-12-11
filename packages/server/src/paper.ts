@@ -2,7 +2,7 @@ import { DEFAULT_EXEC_OPTIONS, classifyHlOrderError, formatPx, formatSz, roundSz
   type ExchangeClient, type Market, type OrderRequest, type OrderAck, type OrderState,
   type FundingRate, HyperliquidClient, hlInfo, fetchFundingRates } from '@osprey/engine';
 import { FakeHyperliquid, type FakeVenueConfig } from '@osprey/engine/src/testing/fakeHyperliquid';
-import { outageMove } from './outage.js';
+import type { OutageCache } from './outage.js';
 
 export interface MarketFrame {
   rates: FundingRate[];
@@ -10,7 +10,8 @@ export interface MarketFrame {
   outageMoves: Record<string, number>;
 }
 
-export async function marketFrame(hours = 24): Promise<MarketFrame> {
+/** Live HL prices and funding. Pass an OutageCache when entries need sizing. */
+export async function marketFrame(outage?: OutageCache): Promise<MarketFrame> {
   const client = new HyperliquidClient();
   const [rates, mids] = await Promise.all([fetchFundingRates(client),
     hlInfo<Record<string, string>>({ type: 'allMids' })]);
@@ -30,13 +31,8 @@ export async function marketFrame(hours = 24): Promise<MarketFrame> {
     markets.spotPairs.push({ base: spot.base, mid });
     markets.spotTokens.push({ name: spot.base, szDecimals: spot.szDecimals });
   }
-  const moves: Record<string, number> = {};
-  await Promise.all(markets.perps.map(async p => {
-    try {
-      const rise = await outageMove(p.name, hours);
-      if (rise !== undefined) moves[p.name] = rise;
-    } catch { /* Missing history blocks entry but existing positions can exit. */ }
-  }));
+  // Coins without a cached move cannot be entered; existing positions still exit.
+  const moves = outage ? outage.moves(markets.perps.map(p => p.name)) : {};
   return { markets, rates, outageMoves: moves };
 }
 
