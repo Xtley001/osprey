@@ -11,6 +11,7 @@ export * from './engine/signals';
 export * from './engine/regime';
 export * from './engine/deltaHedge';
 export * from './engine/portfolio';
+export * from './engine/projections';
 
 export * from './api/hyperliquid';
 export * from './api/marketMetadata';

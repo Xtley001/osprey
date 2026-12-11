@@ -43,18 +43,21 @@ Only the perp notional earns funding. The spot leg earns zero funding — it is 
 
 ### Yield projection at scale
 
-| Capital | Pairs | Avg rate | Perp notional | Funding/day | Net APY |
-|---|---|---|---|---|---|
-| $10,000 | 20 | 0.010%/hr | $5,000 | $12.00 | ~43% |
-| $50,000 | 50 | 0.010%/hr | $25,000 | $60.00 | ~43% |
-| $250,000 | 100 | 0.010%/hr | $125,000 | $300.00 | ~43% |
+Every figure is **gross** (funding only) or **net** (funding minus fees). Net assumes one round trip on both legs per hold: opening and closing the perp and the spot hedge, all taker at HL tier 0 (perp 4.5 bps + spot 7 bps per side, so 2 × 11.5 bps = 0.23% of perp notional). Maker fills only make it better. The hold time is stated: churn (exits, rotations) shortens it and lowers net.
 
-APY scales linearly with positions. Osprey targets the steady-state 0.005–0.020%/hr range that persists for weeks — not the 0.04%+ spikes that last hours.
+| Capital | Pairs | Avg rate | Perp notional | Gross funding/day | Net funding/day (7d hold) | Gross APY | Net APY (7d hold) |
+|---|---|---|---|---|---|---|---|
+| $10,000 | 20 | 0.010%/hr | $5,000 | $12.00 | $10.36 | 43.8% | 37.8% |
+| $50,000 | 50 | 0.010%/hr | $25,000 | $60.00 | $51.79 | 43.8% | 37.8% |
+| $250,000 | 100 | 0.010%/hr | $125,000 | $300.00 | $258.93 | 43.8% | 37.8% |
+
+APY here is on capital in both legs (perp + spot = 2 × perp notional), simple, not compounded. For a 24h hold the same rate nets only 1.8% (fees eat almost all of it); for 30 days, 42.4%. The formulas are in `packages/engine/src/engine/projections.ts` (`projectCarry`), which mirrors fundingkit's `round_trip_cost` and `net_carry`. Osprey targets the steady-state 0.005–0.020%/hr range that persists for weeks — not the 0.04%+ spikes that last hours.
 
 ### APY and annualized return
 
 ```text
-simple_APY        = rate_per_hour × 8760                       (snapshot, illustrative)
+gross_APR         = rate_per_hour × 8760                       (on perp notional; snapshot)
+net_APR(hold)     = (rate × hold − round_trip_cost) × 8760 / hold (on perp notional)
 simple_annualized = (total_return_pct / days_elapsed) × 365
 CAGR              = (final_equity / initial_capital)^(1 / years) − 1
 ```

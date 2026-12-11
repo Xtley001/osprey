@@ -42,10 +42,11 @@ export const ROTATION_THRESHOLD = 0.00003;
 
 // ── Rate tier thresholds ───────────────────────────────────────────────────────
 export const RATE_TIERS = {
-  subThreshold: 0.00005,   // 0.005%/hr — floor for consideration (43.8% APY)
-  core:         0.0001,    // 0.010%/hr — steady positive carry (87.6% APY)
-  elevated:     0.0002,    // 0.020%/hr — elevated rates (175.2% APY)
-  hot:          0.0005,    // 0.050%/hr — hot regime (438% APY)
+  // APRs are GROSS (rate × 8760) on the perp notional; see projections.ts for net.
+  subThreshold: 0.00005,   // 0.005%/hr — floor for consideration (43.8% gross APR)
+  core:         0.0001,    // 0.010%/hr — steady positive carry (87.6% gross APR)
+  elevated:     0.0002,    // 0.020%/hr — elevated rates (175.2% gross APR)
+  hot:          0.0005,    // 0.050%/hr — hot regime (438% gross APR)
   exit:         0.00003,   // 0.003%/hr — exit threshold (below break-even after fees)
 } as const;
 

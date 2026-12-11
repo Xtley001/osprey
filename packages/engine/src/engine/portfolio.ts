@@ -14,6 +14,7 @@
 import type { FundingRate } from '../types/funding';
 import type { Position } from '../types/position';
 import { RATE_TIERS, classifyTier } from '../utils/constants';
+import { netCarry, DEFAULT_PROJECTION_HOLD_HOURS } from './projections';
 
 export interface PortfolioConfig {
   totalCapitalUSDC:    number;
@@ -154,19 +155,25 @@ export function chunkArray<T>(arr: T[], size: number): T[][] {
 }
 
 /**
- * Portfolio-level projection for display in UI.
- * Uses simple (non-compounded) annualization — the number to show LPs.
+ * Portfolio-level projection for display in UI. Simple (non-compounded)
+ * annualization on capital in both legs. `grossAPY` is funding only;
+ * `netAPY` subtracts one round trip (`roundTripCost`, decimal of perp
+ * notional) per `holdHours`.
  */
 export function projectPortfolioYield(params: {
   pairs:           PairAllocation[];
   existingPositions: Position[];
   avgRateHr:       number;
+  roundTripCost?:  number;
+  holdHours?:      number;
 }): {
   totalPerpNotional: number;
   fundingPerHour:    number;
   fundingPerDay:     number;
   fundingPerYear:    number;
-  simpleAPY:         number;
+  grossAPY:          number;
+  netAPY:            number;
+  holdHours:         number;
   totalCapital:      number;
 } {
   const totalCapital = [
@@ -178,7 +185,10 @@ export function projectPortfolioYield(params: {
   const fundingPerHour    = totalPerpNotional * params.avgRateHr;
   const fundingPerDay     = fundingPerHour * 24;
   const fundingPerYear    = fundingPerDay * 365;
-  const simpleAPY         = totalCapital > 0 ? fundingPerYear / totalCapital : 0;
+  const grossAPY          = totalCapital > 0 ? fundingPerYear / totalCapital : 0;
+  const holdHours         = params.holdHours ?? DEFAULT_PROJECTION_HOLD_HOURS;
+  const carry             = netCarry(params.avgRateHr, holdHours, params.roundTripCost ?? 0, totalPerpNotional);
+  const netAPY            = totalCapital > 0 ? carry.net * (8760 / holdHours) / totalCapital : 0;
 
-  return { totalPerpNotional, fundingPerHour, fundingPerDay, fundingPerYear, simpleAPY, totalCapital };
+  return { totalPerpNotional, fundingPerHour, fundingPerDay, fundingPerYear, grossAPY, netAPY, holdHours, totalCapital };
 }

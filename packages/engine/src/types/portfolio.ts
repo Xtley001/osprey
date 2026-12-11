@@ -11,7 +11,9 @@ export interface PortfolioSummary {
   earningPerDay:     number;
   allTimeNet:        number;
   inceptionDays:     number;
+  /** Realised, annualised from the live equity curve (net of actual fees). */
   liveAPY:           number;
+  /** Projected GROSS (funding only) simple APY on capital in both legs. */
   simpleAPY:         number;
 }
 

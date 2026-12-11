@@ -100,7 +100,7 @@ const Landing: React.FC = () => {
         {/* Live stat strip */}
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', maxWidth: 620, margin: '0 auto' }}>
           <HeroStat label="Pairs tracked" value={pairs.length} loading={loading} />
-          <HeroStat label="Top annual funding" value={`${(topAnnual * 100).toFixed(0)}%`} loading={loading} />
+          <HeroStat label="Top gross funding APR" value={`${(topAnnual * 100).toFixed(0)}%`} loading={loading} />
           <HeroStat label="Hottest 1h rate" value={`${(topRate * 100).toFixed(4)}%`} loading={loading} />
         </div>
       </section>
@@ -110,7 +110,7 @@ const Landing: React.FC = () => {
         <SectionTitle kicker="How it works" title="Three steps to yield" />
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3,1fr)', gap: 16, marginTop: 32 }}>
           {[
-            { n: 1, icon: Search, t: 'Scan', d: 'Every perp ranked by funding rate, annualized yield, and fee-aware Net APY — updated every hour.' },
+            { n: 1, icon: Search, t: 'Scan', d: 'Every perp ranked by funding rate, gross APR, and net APR after round-trip fees over a stated hold — updated every 30 seconds.' },
             { n: 2, icon: Zap,    t: 'Arm the engine', d: 'Set your thresholds. Osprey opens a long-spot / short-perp pair when a rate clears your bar.' },
             { n: 3, icon: Wallet, t: 'Harvest', d: 'Collect funding each hour while your delta stays flat. Track every payment in your portfolio.' },
           ].map(s => (
@@ -141,7 +141,7 @@ const Landing: React.FC = () => {
             <span>Pair</span>
             {!isMobile && <span>Price</span>}
             <span style={{ textAlign: 'right' }}>Rate 1h</span>
-            <span style={{ textAlign: 'right' }}>Annual</span>
+            <span style={{ textAlign: 'right' }}>Gross APR</span>
             {!isMobile && <span style={{ textAlign: 'right' }}>7d</span>}
           </div>
           {loading ? (
@@ -179,7 +179,7 @@ const Landing: React.FC = () => {
           {[
             { icon: Scale, t: 'Market-neutral', d: 'Long spot, short the perp in equal size. Price can go anywhere — your P&L comes from funding, not direction.' },
             { icon: ShieldCheck, t: 'Non-custodial', d: 'Your keys, your Hyperliquid account. Osprey signs through your wallet and never holds your funds.' },
-            { icon: Zap, t: 'Fee-aware', d: 'Every yield figure is net of maker/taker and spot fees, so Net APY is the number you actually keep.' },
+            { icon: Zap, t: 'Fee-aware', d: 'Gross and net are always labelled apart. Net subtracts a full round trip of perp and spot fees over a stated hold time — the number you actually keep.' },
           ].map(c => (
             <div key={c.t} style={{ padding: '4px 4px' }}>
               <c.icon size={22} color="var(--accent)" style={{ marginBottom: 14 }} />
