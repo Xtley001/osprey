@@ -1,6 +1,7 @@
 import {
   DEFAULT_STRATEGY,
   computeBreakEvenHours,
+  projectCarry,
   fetchFundingHistory,
   fetchCandles,
   computeSignal,
@@ -275,7 +276,8 @@ const PairDetail: React.FC = () => {
       <div className="grid-3" style={{ marginBottom: 'var(--sp-4)' }}>
         <Stat label="Avg Rate 24h"  value={formatRateRaw(avg24h) + '/hr'} />
         <Stat label="Avg Rate 7d"   value={formatRateRaw(avg7d) + '/hr'} />
-        <Stat label="Annualized"    value={`${(currentRate * 8760 * 100).toFixed(1)}%`} color="var(--pos)" />
+        <Stat label="Gross APR"     value={`${(currentRate * 8760 * 100).toFixed(1)}%`} color="var(--pos)"
+          sub={`net ${(projectCarry({ ratePerHour: currentRate, fees: liveFees }).netApr * 100).toFixed(1)}% after taker round trip, 7d hold`} />
         <Stat label="Open Interest" value={formatUSD(pair?.openInterest ?? 0)} />
         <Stat label="24h Volume"    value={formatUSD(pair?.volume24h ?? 0)} />
         <Stat label="Signal Conf."  value={`${signal.confidence}%`} />

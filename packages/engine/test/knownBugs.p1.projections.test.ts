@@ -24,14 +24,14 @@ function table(marker: string): Record<string, string>[] {
 const num = (s: string) => parseFloat(s.replace(/[$,%~]/g, ''));
 
 describe('P1-1 INTERNALS yield table', () => {
-  it.fails('has separate gross and net columns, with the hold time and fee basis stated', () => {
+  it('has separate gross and net columns, with the hold time and fee basis stated', () => {
     const rows = table('Capital');
     expect(rows.length).toBeGreaterThan(0);
     expect(Object.keys(rows[0])).toEqual(expect.arrayContaining(['Gross APY', 'Net APY (7d hold)']));
     expect(internals).toMatch(/round[- ]trip/i);
   });
 
-  it.fails('net = funding minus one round trip on both legs per 7-day hold, on capital in both legs', () => {
+  it('net = funding minus one round trip on both legs per 7-day hold, on capital in both legs', () => {
     // HL tier 0, all taker (worst case): perp 4.5 bps + spot 7 bps per side, twice.
     const cost = 2 * (4.5 + 7) / 10_000;
     for (const row of table('Capital')) {

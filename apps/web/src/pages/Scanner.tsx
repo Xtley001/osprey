@@ -9,6 +9,7 @@ import {
   formatPrice,
   formatPct,
   RATE_POLL_INTERVAL,
+  projectCarry,
   type Category,
   type SortKey,
   type FundingRate,
@@ -108,12 +109,9 @@ const Scanner: React.FC = () => {
     }
   }, [sortBy, setSortBy]);
 
-  // Net APY formula — CALC_AUDIT.md §1.3
-  const computeNetAPY = (rate: number) => {
-    const roundTripPct = fees.perpMaker + fees.perpTaker + fees.spotMaker + fees.spotTaker;
-    const holdH = 168;
-    return (rate * 8760 - (roundTripPct * 8760) / holdH) * 100;
-  };
+  // Net APR on the perp notional: funding minus one round trip of taker fees
+  // on both legs, over a 7-day hold (projectCarry).
+  const computeNetAPY = (rate: number) => projectCarry({ ratePerHour: rate, fees }).netApr * 100;
 
   return (
     <div className="fade-in" style={{ paddingTop: 'var(--sp-4)' }}>
@@ -169,8 +167,8 @@ const Scanner: React.FC = () => {
               <ColHeader label="24h"    activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
               <ColHeader label="Rate (1h)"  sortKey="rate"        activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
               <ColHeader label="Rate (8h)"  activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
-              <ColHeader label="Annual"     sortKey="annualYield" activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
-              <ColHeader label="Net APY"    activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
+              <ColHeader label="Gross APR"  sortKey="annualYield" activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
+              <ColHeader label="Net APR (7d)" activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
               <ColHeader label="Persist"    activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
               <ColHeader label="7d"         activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
               <ColHeader label="OI"         sortKey="oi"          activeSortKey={sortBy} sortDir={sortDir} onSort={handleColumnClick} />
@@ -264,7 +262,8 @@ const Scanner: React.FC = () => {
 
       <p style={{ marginTop: 'var(--sp-3)', fontSize: 11, color: 'var(--text-muted)', textAlign: 'right' }}>
         {lastUpdated > 0 && <>{new Date(lastUpdated).toLocaleTimeString()} · </>}
-        HL pays funding every 1 hour · all rates hourly % · click any row for detail · Net APY est. @ 7d hold
+        HL pays funding every 1 hour · all rates hourly % · Gross APR = rate × 8760 on the perp notional ·
+        Net APR = after one round trip of taker fees on both legs, 7-day hold · on capital in both legs, halve both
       </p>
     </div>
   );
