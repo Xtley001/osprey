@@ -1,4 +1,4 @@
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
@@ -9,9 +9,10 @@ import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
 import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './runner.js';
 import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue } from './live.js';
+import { formatSoakReport, soakReport } from './soak.js';
 import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
 
-const USAGE = 'Usage: osprey run | watch | testnet-guard | verify-testnet [--probe COIN | --close-probe COIN]';
+const USAGE = 'Usage: osprey run | watch | testnet-guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE]';
 
 /** Account and agent key for venue-backed modes. The key is read once and removed from the environment. */
 async function venueCredentials() {
@@ -70,9 +71,28 @@ async function verifyTestnet(runner: Runner, extra: string[]) {
   console.log(JSON.stringify({ type: 'VERIFIED', account, message: 'OSPREY_MODE=testnet osprey run may start' }));
 }
 
+/** Prints the A.4 soak criteria from a state file. No keys, no network. */
+function soakReportCommand(extra: string[]) {
+  const out = extra[0] === '--out' ? extra[1] : undefined;
+  if (extra.length && (!out || extra.length !== 2)) throw new Error(USAGE);
+  const path = resolve(process.env.OSPREY_STATE ?? '.osprey/testnet.sqlite');
+  if (!existsSync(path)) throw new Error('No runner state at ' + path + ' (set OSPREY_STATE)');
+  const runner = new Runner(path, undefined, Date.now(), false, () => {}, 'testnet');
+  try {
+    const report = soakReport(runner);
+    console.log(formatSoakReport(report));
+    if (out) {
+      writeFileSync(resolve(out), JSON.stringify(report, null, 2) + '\n');
+      console.log('Wrote ' + resolve(out));
+    }
+    if (!report.pass) process.exitCode = 1;
+  } finally { runner.db.close(); }
+}
+
 export async function main(args: string[]) {
   const [command = 'run', ...extra] = args;
   if (command === '--help') { console.log(USAGE); return; }
+  if (command === 'soak-report') return soakReportCommand(extra);
   if (!['run', 'watch', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
     throw new Error(USAGE);
   const mode = (process.env.OSPREY_MODE ?? 'paper') as RunnerMode;

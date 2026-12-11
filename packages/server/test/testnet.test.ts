@@ -20,6 +20,7 @@ import { Runner, type LiveVenue, type RunnerEvent } from '../src/runner.js';
 import { CappedExchange, LEDGER_LOOKBACK_MS, PERP_CASH, capsFromEnv, fetchVenueEvents, ledgerBaseline, readVenue,
   reconcileLedger, type Caps } from '../src/live.js';
 import { testnetGuard } from '../src/testnetGuard.js';
+import { formatSoakReport, soakReport } from '../src/soak.js';
 import { VERIFY_NETWORK, checkCumFundingSign, checkHedgeAliases, verificationGap } from '../src/verifyTestnet.js';
 
 const agent = new Wallet('0x' + '5'.repeat(64));
@@ -320,3 +321,69 @@ describe('testnet guard', () => {
   });
 });
 
+
+describe('soak report (A.4)', () => {
+  const HOUR = 3600_000;
+  function verify(runner: Runner) {
+    for (const name of ['network', 'hedgeAliases']) runner.recordVerification(VERIFY_NETWORK, name, true, {});
+    runner.recordVerification(VERIFY_NETWORK, 'agent', true, { account });
+    runner.recordVerification(VERIFY_NETWORK, 'cumFundingSign', true, { observed: 'paid' });
+  }
+  /** Funding flips sign each step: every flip is an exit or an entry on the fake venue. */
+  async function soak(runner: Runner, steps: number, hours: number, t0 = Date.now()) {
+    // Simulated hours pass in real milliseconds: lift the per-minute order cap, keep the notional caps.
+    const v = liveVenue({ ...caps, maxOrdersPerMinute: 10_000 });
+    for (let i = 0; i < steps; i++) {
+      venue.setFunding('ETH', i % 2 === 0 ? 0.0002 : -0.001);
+      if (i % 3 === 0) venue.settleFunding();
+      await runner.liveCycle(async () => frame(), v, t0 + (i / (steps - 1)) * hours * HOUR);
+    }
+  }
+
+  it('passes a 72h soak with ≥ 20 trades, clean reconciliation and zero unexplained balance', async () => {
+    const runner = testnetRunner();
+    try {
+      verify(runner);
+      await soak(runner, 40, 73);
+      const report = soakReport(runner);
+      expect(report.trades).toBeGreaterThanOrEqual(20);
+      expect(report.entries - report.exits).toBe(report.openPositions);
+      expect(report.exits).toBe(venue.fills.filter(f => !f.isSpot && f.side === 'B').length);
+      expect(report.hours).toBeCloseTo(73, 6);
+      expect(report.maxUnexplainedUsd).toBe(0);
+      expect(report.criteria.filter(c => !c.ok)).toEqual([]);
+      expect(report.pass).toBe(true);
+      expect(formatSoakReport(report)).toContain('RESULT: PASS');
+    } finally { runner.db.close(); }
+  });
+
+  it('fails on too few hours or trades, or on any unexplained balance', async () => {
+    const runner = testnetRunner();
+    try {
+      verify(runner);
+      await soak(runner, 8, 30);
+      let report = soakReport(runner);
+      expect(report.criteria.filter(c => !c.ok).map(c => c.name)).toEqual(['duration', 'trades']);
+
+      venue.perpUsdc -= 0.5;                                   // nothing on the venue explains this
+      await runner.liveCycle(async () => frame(), liveVenue(), Date.now() + 31 * HOUR);
+      await runner.liveCycle(async () => frame(), liveVenue(), Date.now() + 32 * HOUR);
+      report = soakReport(runner);
+      expect(report.criteria.filter(c => !c.ok).map(c => c.name)).toEqual(['duration', 'trades', 'reconciled', 'no mismatches', 'unexplained balance']);
+      expect(report.maxUnexplainedUsd).toBeCloseTo(0.5, 6);
+      // Acknowledging unblocks trading but does not erase the soak's record.
+      runner.control('acknowledge');
+      expect(soakReport(runner).criteria.find(c => c.name === 'unexplained balance')!.ok).toBe(false);
+    } finally { runner.db.close(); }
+  });
+
+  it('fails without verified venue facts, and a paper runner never passes', async () => {
+    const runner = testnetRunner();
+    const paper = new Runner(':memory:', undefined, Date.now(), true);
+    try {
+      await soak(runner, 40, 73);
+      expect(soakReport(runner).criteria.filter(c => !c.ok).map(c => c.name)).toEqual(['venue facts verified']);
+      expect(soakReport(paper).criteria.find(c => c.name === 'testnet')!.ok).toBe(false);
+    } finally { runner.db.close(); paper.db.close(); }
+  });
+});
