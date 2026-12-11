@@ -51,6 +51,7 @@ async function setup(config: Partial<HarvestConfig> = {}) {
   useHarvestStore.setState({
     config: { ...DEFAULT_HARVEST_CONFIG, enabled: true, hedgeMode: 'hl_spot', regimeGate: false, rotationEnabled: false, ...config },
     armed: true, running: false, log: [],
+    cooldownUntil: {},
   });
   useAppStore.setState({
     wallet: {

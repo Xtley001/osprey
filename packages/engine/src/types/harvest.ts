@@ -35,8 +35,17 @@ export interface HarvestConfig {
   maxPairLossPct:       number;   // per-pair unrealized loss trigger (0 = disabled)
   liquidationBufferPct: number;   // min margin % before pausing entries (0 = disabled)
 
-  // Phase 6.3 / R-07: drift rebalance threshold (0.02 = 2% price drift triggers rebalance)
+  /** Unused since price-drift rebalancing was removed; kept so saved configs still load. */
   rebalanceThreshold:   number;
+
+  // Exit hysteresis. Optional so configs saved before these existed still load;
+  // missing values use DEFAULT_HARVEST_CONFIG.
+  /** Exit at once when the hourly rate is below minus this (0.0001 = -0.01%/hr). */
+  negativeHardExit?:     number;
+  /** Span in hours of the rate EMA used to confirm a soft exit. */
+  exitEmaHours?:         number;
+  /** Hours a symbol may not be entered again after an exit or rotation away. */
+  reentryCooldownHours?: number;
 }
 
 export interface HarvestPosition {
@@ -107,5 +116,8 @@ export const DEFAULT_HARVEST_CONFIG: HarvestConfig = {
   maxDrawdownPct:      15,
   maxPairLossPct:      5,
   liquidationBufferPct: 10,
-  rebalanceThreshold:  0.02,   // 2% price drift triggers spot rebalance
+  rebalanceThreshold:  0.02,   // unused
+  negativeHardExit:    0.0001,  // -0.01%/hr: exit without waiting for the EMA
+  exitEmaHours:        6,
+  reentryCooldownHours: 6,
 };

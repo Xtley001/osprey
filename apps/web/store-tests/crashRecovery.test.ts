@@ -50,6 +50,7 @@ async function boot() {
   useHarvestStore.setState({
     config: { ...engine.DEFAULT_HARVEST_CONFIG, enabled: true, hedgeMode: 'hl_spot', regimeGate: false, rotationEnabled: true, maxPositions: 1 },
     armed: true, running: false, log: [],
+    cooldownUntil: {},
   });
   useAppStore.setState({
     wallet: {

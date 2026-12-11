@@ -49,6 +49,7 @@ function resetStores() {
   useHarvestStore.setState({
     config: { ...DEFAULT_CONFIG, enabled: true }, armed: true, running: false,
     lastRunAt: 0, nextRunAt: 0, log: [], totalAutoEarned: 0, totalAutoFees: 0,
+    cooldownUntil: {},
   });
   useAppStore.setState({
     wallet: {

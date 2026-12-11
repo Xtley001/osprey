@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { useFeeStore } from './feeStore';
-import type { AccountMode, WalletState, RegimeState } from '@osprey/engine';
+import { detectRegime } from '@osprey/engine';
+import type { AccountMode, FundingRate, RegimeLabel, WalletState, RegimeState } from '@osprey/engine';
 
 interface AppStore {
   mode: AccountMode;
@@ -8,7 +9,11 @@ interface AppStore {
   wallet: WalletState;
   regime: RegimeState;
   prevRegimeAvg: number;
+  /** Current regime label and when it started, so hoursInRegime is real. */
+  regimeClock?: { label: RegimeLabel; since: number };
   accountMarginBuffer: number;
+  /** Recompute the regime from fresh rates; keeps the trend average and regime clock. */
+  updateRegime: (pairs: FundingRate[]) => RegimeState;
   setSelectedPair: (symbol: string | null) => void;
   setWallet: (w: Partial<WalletState>) => void;
   setRegime: (r: RegimeState) => void;
@@ -55,6 +60,12 @@ export const useAppStore = create<AppStore>((set) => ({
   },
 
   setRegime: (regime) => set({ regime }),
+  updateRegime: (pairs) => {
+    const s = useAppStore.getState();
+    const { regime, nextPrevAvg, since } = detectRegime(pairs, s.prevRegimeAvg, s.regimeClock);
+    set({ regime, prevRegimeAvg: nextPrevAvg, regimeClock: { label: regime.label, since } });
+    return regime;
+  },
   setPrevRegimeAvg: (prevRegimeAvg) => set({ prevRegimeAvg }),
   setAccountMarginBuffer: (accountMarginBuffer) => set({ accountMarginBuffer }),
 }));

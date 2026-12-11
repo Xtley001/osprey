@@ -5,7 +5,6 @@ import { useScannerStore } from '../store/scannerStore';
 import { useAppStore } from '../store/appStore';
 import { useFeeStore } from '../store/feeStore';
 import {
-  detectRegime,
   formatUSD,
   formatPrice,
   formatPct,
@@ -87,10 +86,7 @@ const Scanner: React.FC = () => {
     await useScannerStore.getState().fetchRates();
     const p = useScannerStore.getState().pairs;
     if (p.length > 0) {
-      const appSt = useAppStore.getState();
-      const { regime, nextPrevAvg } = detectRegime(p, appSt.prevRegimeAvg);
-      appSt.setPrevRegimeAvg(nextPrevAvg);
-      appSt.setRegime(regime);
+      useAppStore.getState().updateRegime(p);
     }
   }, []);
 
