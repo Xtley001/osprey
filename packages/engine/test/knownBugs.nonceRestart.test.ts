@@ -30,8 +30,8 @@ const sell = () => placeMarketOrder({ coin: 'ETH', isBuy: false, sz: 0.01, px: 2
   address: signer.address, signer });
 
 describe('nonces across a restart', () => {
-  it.fails('an order from a restarted process is accepted although its first nonces were used before the restart', async () => {
-    for (let i = 0; i < 5; i++) expect((await sell()).success).toBe(true);
+  it('an order from a restarted process is accepted although its first nonces were used before the restart', async () => {
+    for (let i = 0; i < 5; i++) expect(await sell()).toMatchObject({ success: true });
     resetHyperliquidClient();                    // process restart: in-memory nonce state is gone
     await fetchFundingRates();
     const r = await sell();

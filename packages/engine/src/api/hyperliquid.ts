@@ -389,15 +389,34 @@ export async function signL1(
   return signL1Action({ wallet: signer as unknown as AbstractWallet, action, nonce, isTestnet });
 }
 
-/** Sign an L1 action with the signer's next nonce and POST it to /exchange. */
+/** Resends after a nonce rejection, each further ahead: 100ms, 400ms, 1.6s, 6.4s. */
+const NONCE_RESENDS = 4;
+
+/**
+ * Sign an L1 action with the signer's next nonce and POST it to /exchange.
+ * A nonce rejection means HL did not apply the action, so it is re-signed
+ * with a later nonce and sent again (a restarted process re-issues nonces its
+ * predecessor used). Every other response is returned as is.
+ */
 async function signAndPost(action: Record<string, unknown>, signer: import('ethers').Signer): Promise<Response> {
-  const nonce = defaultClient.nonces.next(await signer.getAddress());
-  const signature = await signL1(signer, action, nonce);
-  return fetchWithTimeout(`${HL_REST_URL}/exchange`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, nonce, signature, vaultAddress: null }),
-  });
+  const address = await signer.getAddress();
+  for (let attempt = 0; ; attempt++) {
+    const nonce = defaultClient.nonces.next(address);
+    const signature = await signL1(signer, action, nonce);
+    const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, nonce, signature, vaultAddress: null }),
+    });
+    if (!res.ok || attempt >= NONCE_RESENDS) return res;
+    // Read the body once; callers get an unread copy.
+    const text = await res.text();
+    let data: { status?: string; response?: unknown } | null = null;
+    try { data = JSON.parse(text); } catch { /* not JSON: returned as is */ }
+    if (data?.status !== 'err' || !/nonce/i.test(String(data.response)))
+      return new Response(text, { status: res.status, statusText: res.statusText });
+    defaultClient.nonces.skipPast(address, nonce, 100 * 4 ** attempt);
+  }
 }
 
 /**
