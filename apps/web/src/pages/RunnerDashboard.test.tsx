@@ -39,7 +39,7 @@ function show() {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('runner dashboard controls', () => {
-  it.fails('arming and enabling are two separate steps', async () => {
+  it('arming and enabling are two separate steps', async () => {
     const { calls } = fakeRunner('paper');
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Arm' }));
@@ -50,7 +50,7 @@ describe('runner dashboard controls', () => {
     expect(await screen.findByText(/Running/)).toBeInTheDocument();
   });
 
-  it.fails('shows a testnet or live runner instead of refusing it, and offers acknowledge when blocked', async () => {
+  it('shows a testnet or live runner instead of refusing it, and offers acknowledge when blocked', async () => {
     const { calls } = fakeRunner('live', { blocked: { reason: 'Unexplained balance difference', at: 1 } });
     show();
     expect(await screen.findByText(/LIVE/)).toBeInTheDocument();

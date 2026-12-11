@@ -103,4 +103,24 @@ Every line must say PASS:
 
 The tolerance for "explained" is 2×10⁻⁶ of a unit plus 10⁻⁹ relative: rounding only. A difference must persist across two reads before it counts; one read can see a balance before its record arrives. A record type the runner does not know counts immediately.
 
+## After a pass: the mainnet canary (A.4.4)
+
+The canary uses a **separate mainnet account** holding at most $200, a new agent key for it, and a fresh state file. Run it for 7 days:
+
+```bash
+npm run osprey -- soak-report --out soak-report.json     # in the soak environment
+export OSPREY_MODE=live
+export OSPREY_STATE=$PWD/.osprey/canary.sqlite
+export OSPREY_ACCOUNT_ADDRESS=0xYourMainnetCanaryAccount
+export OSPREY_AGENT_PRIVATE_KEY="$(security find-generic-password -s osprey-live-agent -w)"
+export OSPREY_LIVE_CAP_USD=200
+export OSPREY_CAP_POSITION_USD=100 OSPREY_CAP_TOTAL_USD=200 OSPREY_CAP_ORDERS_PER_MINUTE=20
+export OSPREY_SOAK_REPORT=$PWD/soak-report.json
+npm run osprey -- run      # in a terminal (tmux): asks you to type  LIVE <account> 200
+npm run osprey -- watch    # separately; OSPREY_DEADMAN_FLATTEN=true to close at timeout
+npm run osprey -- guard    # keeps the mainnet dead-man switch armed for this account
+```
+
+The live runner starts **disarmed**. In the dashboard (or `POST /v1/engine/arm`, then `POST /v1/engine/enable`), arm it first, then enable entries as a separate step. Don't raise `OSPREY_LIVE_CAP_USD` above $200 (`OSPREY_LIVE_CAP_OVERRIDE=1`) until the canary is clean and the external review in [SECURITY-REVIEW.md](./SECURITY-REVIEW.md) is done.
+
 A pass is necessary but not sufficient for live trading. A.4 also requires a 7-day mainnet canary with a capped account, and H.4 an external review of the executor and key handling.
