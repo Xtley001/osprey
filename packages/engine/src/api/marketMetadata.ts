@@ -155,7 +155,8 @@ export function formatSz(sz: number, szDecimals: number): string {
 /**
  * HL rejects a nonce a signer has already used. Date.now() collides when two
  * actions are signed in the same millisecond, so nonces are strictly
- * increasing per signer: max(now, last + 1).
+ * increasing per signer: max(now, last + 1). The state is in memory only; see
+ * skipPast for recovery after a restart.
  */
 export class NonceSource {
   private last = new Map<string, number>();
@@ -166,5 +167,15 @@ export class NonceSource {
     const n = Math.max(this.now(), (this.last.get(key) ?? 0) + 1);
     this.last.set(key, n);
     return n;
+  }
+
+  /**
+   * After HL rejects `used` as already taken: issue the next nonce at least
+   * `aheadMs` past it. A restarted process has lost its predecessor's nonces,
+   * which may have run ahead of the clock during a burst.
+   */
+  skipPast(signerAddress: string, used: number, aheadMs: number): void {
+    const key = signerAddress.toLowerCase();
+    this.last.set(key, Math.max(this.now(), used, this.last.get(key) ?? 0) + aheadMs);
   }
 }

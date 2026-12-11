@@ -113,7 +113,7 @@ export async function fillOrder(
     if (!ack.ok) {
       lastError = ack;
       // Refusals that a retry can't fix.
-      if (ack.kind === 'minNotional' || ack.kind === 'margin' || ack.kind === 'balance' || ack.kind === 'lot') break;
+      if (ack.kind === 'minNotional' || ack.kind === 'margin' || ack.kind === 'balance' || ack.kind === 'lot' || ack.kind === 'cap') break;
       continue;
     }
     // Ioc never rests; confirm the fill from the venue, falling back to the

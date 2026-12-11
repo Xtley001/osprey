@@ -1,4 +1,5 @@
-import { HL_REST_URL } from '../utils/constants';
+import { HL_REST_URL, ENABLE_TESTNET } from '../utils/constants';
+import { signL1Action, type AbstractWallet } from '@nktkas/hyperliquid/signing';
 import type { FundingRate, FundingEvent, Candle } from '../types/funding';
 import { classifyRate } from '../utils/rateColor';
 import { classifyPairCategory } from '../utils/constants';
@@ -368,56 +369,69 @@ export async function fetchAccountState(
 
 // ── Order placement ──────────────────────────────────────────────────────────
 
-// ── Hyperliquid signing helpers ───────────────────────────────────────────────
-// HL uses a "phantom agent" EIP-712 typed-data scheme.
-// See: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/signing
+// ── Hyperliquid signing ──────────────────────────────────────────────────────
+// L1 actions (order, cancel, scheduleCancel) are signed as a "phantom agent":
+// connectionId = keccak256(msgpack(action) ‖ nonce (u64 BE) ‖ vault flag),
+// EIP-712 domain {Exchange, 1, chainId 1337, 0x0}, message
+// {source: "a" mainnet | "b" testnet, connectionId}. Key order in the action
+// matters for the msgpack hash. @nktkas/hyperliquid implements this exactly.
+// See https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/signing
 
-async function signHyperliquidAction(
+/** True when this process talks to Hyperliquid testnet (signing source "b"). */
+export const HL_IS_TESTNET = ENABLE_TESTNET || /testnet/i.test(HL_REST_URL);
+
+export async function signL1(
   signer: import('ethers').Signer,
-  action: unknown,
+  action: Record<string, unknown>,
   nonce: number,
-  vaultAddress: string | null = null,
+  isTestnet = HL_IS_TESTNET,
 ): Promise<{ r: string; s: string; v: number }> {
-  const { ethers } = await import('ethers');
+  return signL1Action({ wallet: signer as unknown as AbstractWallet, action, nonce, isTestnet });
+}
 
-  const actionBytes = ethers.toUtf8Bytes(JSON.stringify(action));
-  const actionHash  = ethers.keccak256(actionBytes);
+/** Resends after a nonce rejection, each further ahead: 100ms, 400ms, 1.6s, 6.4s. */
+const NONCE_RESENDS = 4;
 
-  const connectionId = ethers.keccak256(
-    ethers.AbiCoder.defaultAbiCoder().encode(
-      ['bytes32', 'uint64', 'address'],
-      [actionHash, BigInt(nonce), vaultAddress ?? ethers.ZeroAddress]
-    )
-  );
+/**
+ * Sign an L1 action with the signer's next nonce and POST it to /exchange.
+ * A nonce rejection means HL did not apply the action, so it is re-signed
+ * with a later nonce and sent again (a restarted process re-issues nonces its
+ * predecessor used). Every other response is returned as is.
+ */
+async function signAndPost(action: Record<string, unknown>, signer: import('ethers').Signer): Promise<Response> {
+  const address = await signer.getAddress();
+  for (let attempt = 0; ; attempt++) {
+    const nonce = defaultClient.nonces.next(address);
+    const signature = await signL1(signer, action, nonce);
+    const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, nonce, signature, vaultAddress: null }),
+    });
+    if (!res.ok || attempt >= NONCE_RESENDS) return res;
+    // Read the body once; callers get an unread copy.
+    const text = await res.text();
+    let data: { status?: string; response?: unknown } | null = null;
+    try { data = JSON.parse(text); } catch { /* not JSON: returned as is */ }
+    if (data?.status !== 'err' || !/nonce/i.test(String(data.response)))
+      return new Response(text, { status: res.status, statusText: res.statusText });
+    defaultClient.nonces.skipPast(address, nonce, 100 * 4 ** attempt);
+  }
+}
 
-  // chainId: 1337 — HL-specific phantom-agent EIP-712 domain.
-  // Verified: https://docs.chainstack.com/docs/hyperliquid-authentication-guide
-  // (also https://www.dwellir.com/blog/build-hyperliquid-trading-app-builder-codes)
-  // Checked: 2026-06-14. This is NOT Ethereum mainnet; it is HL's fixed sentinel value
-  // for ALL L1 order/cancel actions regardless of mainnet vs testnet.
-  const domain = {
-    name:              'Exchange',
-    version:           '1',
-    chainId:           1337,
-    verifyingContract: '0x0000000000000000000000000000000000000000',
-  };
-
-  const types = {
-    Agent: [
-      { name: 'source',       type: 'string'  },
-      { name: 'connectionId', type: 'bytes32' },
-    ],
-  };
-
-  const value = { source: 'a', connectionId };
-
-  // O-01: cast removed — ethers.Wallet and JsonRpcSigner both implement signTypedData
-  // via the abstract Signer base. TypeScript accepts this without a cast.
-  const sig = await (signer as import('ethers').Signer & {
-    signTypedData: (domain: unknown, types: unknown, value: unknown) => Promise<string>;
-  }).signTypedData(domain, types, value);
-  const { r, s, v } = ethers.Signature.from(sig);
-  return { r, s, v };
+/**
+ * Dead-man's switch: cancel all open orders of the signer's account at `time`
+ * (ms). HL requires `time` ≥ now + 5s. Same nonce source as orders.
+ */
+export async function scheduleCancel(params: { time: number; signer: import('ethers').Signer }): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await signAndPost({ type: 'scheduleCancel', time: params.time }, params.signer);
+    if (!res.ok) return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
+    const data = await res.json();
+    return data.status === 'ok' ? { success: true } : { success: false, error: typeof data.response === 'string' ? data.response : JSON.stringify(data) };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 // ── Order TIF (Time-In-Force) options ────────────────────────────────────────
@@ -510,15 +524,7 @@ async function postOrder(
     grouping: 'na',
   };
 
-  const signerAddress = await params.signer.getAddress();
-  const nonce = defaultClient.nonces.next(signerAddress);
-  const { r, s: sigS, v } = await signHyperliquidAction(params.signer, action, nonce, null);
-
-  const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, nonce, signature: { r, s: sigS, v }, vaultAddress: null }),
-  });
+  const res = await signAndPost(action, params.signer);
   if (!res.ok) return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
 
   const data = await res.json();
@@ -567,25 +573,12 @@ export async function cancelOrder(params: {
     const oid = typeof params.orderId === 'string'
       ? parseInt(params.orderId, 10)
       : params.orderId;
-    const nonce  = defaultClient.nonces.next(await params.signer.getAddress());
-
     const action = {
       type: 'cancel',
       cancels: [{ a: assetIndex, o: oid }],
     };
 
-    const { r, s, v } = await signHyperliquidAction(params.signer, action, nonce, null);
-
-    const res = await fetchWithTimeout(`${HL_REST_URL}/exchange`,  {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action,
-        nonce,
-        signature: { r, s, v },
-        vaultAddress: null,
-      }),
-    });
+    const res = await signAndPost(action, params.signer);
 
     if (!res.ok) return { success: false, error: `HTTP ${res.status}: ${res.statusText}` };
 

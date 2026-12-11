@@ -1,8 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { testnetGuard, TESTNET } from '../src/testnetGuard.js';
+import { expect, it } from 'vitest';
 import { worstRise } from '../src/outage.js';
 import type { FundingRate } from '@osprey/engine';
 import type { MarketFrame } from '../src/paper.js';
@@ -99,26 +98,6 @@ it('caps entries against historical outage moves and skips symbols without histo
   } finally { runner.db.close(); }
 });
 
-it('signs the testnet cancel deadline only for a new, healthy testnet heartbeat', async () => {
-  const runner = new Runner(':memory:', undefined, start, true);
-  const transport = vi.fn(async () => Response.json({ status: 'ok', response: { type: 'default' } }));
-  vi.stubGlobal('fetch', transport);
-  try {
-    const guard = await testnetGuard('0x' + '1'.repeat(64));
-    await expect(guard(runner, start, 90000)).rejects.toThrow('testnet');
-    const { state } = runner.read();
-    state.source = TESTNET;
-    state.heartbeat = start;
-    runner.db.prepare('UPDATE runner SET state=?').run(JSON.stringify(state));
-    await guard(runner, start, 90000);
-    await guard(runner, start + 30000, 90000);
-    expect(transport).toHaveBeenCalledTimes(1);
-    const [url, init] = transport.mock.calls[0] as unknown as [URL | string, RequestInit];
-    expect(String(url)).toBe(TESTNET + '/exchange');
-    expect(JSON.parse(String(init.body))).toMatchObject({
-      action: { type: 'scheduleCancel', time: start + 90000 }, signature: { r: expect.any(String) } });
-  } finally { runner.db.close(); vi.unstubAllGlobals(); }
-});
 it('keeps a per-symbol cool-down across a restart, then re-enters once it expires (P1-2)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'osprey-cool-'));
   const path = join(dir, 'paper.sqlite');

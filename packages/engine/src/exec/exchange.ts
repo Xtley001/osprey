@@ -16,10 +16,11 @@ export type Tif = 'Alo' | 'Ioc' | 'Gtc';
  *   balance     not enough spot balance
  *   nonce       nonce reused or out of window
  *   network     timeout / HTTP / transport failure: the order MAY have landed
+ *   cap         refused locally by a risk cap (never sent)
  */
 export type OrderErrorKind =
   | 'wouldCross' | 'noMatch' | 'tick' | 'lot' | 'minNotional'
-  | 'margin' | 'balance' | 'nonce' | 'network' | 'other';
+  | 'margin' | 'balance' | 'nonce' | 'network' | 'cap' | 'other';
 
 export interface OrderRequest {
   coin:    string;   // perp symbol; for market 'spot', the perp whose hedge is traded

@@ -2,27 +2,95 @@ import { mkdirSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
-import { RATE_POLL_INTERVAL } from '@osprey/engine';
+import { DEFAULT_EXEC_OPTIONS, FillRecorder, HL_IS_TESTNET, HyperliquidClient, HyperliquidExchange, RATE_POLL_INTERVAL,
+  buildAgentSigner, enterPosition, exitPosition, hlInfo } from '@osprey/engine';
 import { buildApp } from './app.js';
 import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
-import { Runner, type RunnerEvent } from './runner.js';
+import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './runner.js';
+import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue } from './live.js';
+import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
+
+const USAGE = 'Usage: osprey run | watch | testnet-guard | verify-testnet [--probe COIN | --close-probe COIN]';
+
+/** Account and agent key for venue-backed modes. The key is read once and removed from the environment. */
+async function venueCredentials() {
+  const account = process.env.OSPREY_ACCOUNT_ADDRESS ?? '';
+  const key = process.env.OSPREY_AGENT_PRIVATE_KEY;
+  delete process.env.OSPREY_AGENT_PRIVATE_KEY;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(account)) throw new Error('Set OSPREY_ACCOUNT_ADDRESS to the account the agent trades');
+  if (!key) throw new Error('Set OSPREY_AGENT_PRIVATE_KEY to an agent key approved by that account (never the account key)');
+  const signer = await buildAgentSigner(key);
+  return { account, signer, agent: await signer.getAddress() };
+}
+
+/** The order path for real orders: venue → caps → fee recording. */
+function liveVenue(account: string, signer: Awaited<ReturnType<typeof buildAgentSigner>>): LiveVenue {
+  const caps = capsFromEnv(process.env);
+  const client = new HyperliquidClient();
+  const capped = new CappedExchange(new HyperliquidExchange(account, signer, client), caps,
+    async () => (await readVenue(account)).totalNotional);
+  return { account, caps, exchange: new FillRecorder(capped), options: DEFAULT_EXEC_OPTIONS,
+    read: () => readVenue(account), events: (start, end) => fetchVenueEvents(account, start, end, client) };
+}
+
+/**
+ * Runs the testnet checks and records them. --probe / --close-probe open or
+ * close the smallest hedged position (testnet only) so the cumFunding sign
+ * has something to be measured on. The owner runs these; nothing here runs
+ * on its own.
+ */
+async function verifyTestnet(runner: Runner, extra: string[]) {
+  if (!HL_IS_TESTNET) throw new Error('verify-testnet runs only against testnet (OSPREY_MODE=testnet)');
+  const { account, signer, agent } = await venueCredentials();
+  const [flag, coin] = extra;
+  if (flag === '--probe' || flag === '--close-probe') {
+    if (!coin) throw new Error(USAGE);
+    const venue = liveVenue(account, signer);
+    if (flag === '--probe') {
+      const mids = await hlInfo<Record<string, string>>({ type: 'allMids' });
+      const px = Number(mids[coin]);
+      if (!(px > 0)) throw new Error('No testnet price for ' + coin);
+      const result = await enterPosition(venue.exchange, { coin, sz: 15 / px, hedge: true }, DEFAULT_EXEC_OPTIONS);
+      console.log(JSON.stringify({ type: 'PROBE_OPENED', coin, result }));
+    } else {
+      const result = await exitPosition(venue.exchange, { coin, hedge: true, hedgeQty: await venue.exchange.hedgeBalance(coin) }, DEFAULT_EXEC_OPTIONS);
+      console.log(JSON.stringify({ type: 'PROBE_CLOSED', coin, result }));
+    }
+    return;
+  }
+  if (flag) throw new Error(USAGE);
+  const results = [checkNetwork(), await checkAgent(account, agent), await checkHedgeAliases(), await checkCumFundingSign(account)];
+  for (const r of results) {
+    runner.recordVerification(VERIFY_NETWORK, r.name, r.ok, r.detail);
+    console.log(JSON.stringify({ type: 'VERIFICATION', ...r }));
+  }
+  const failed = results.filter(r => !r.ok).map(r => r.name);
+  if (failed.length) throw new Error('Verification failed: ' + failed.join(', '));
+  console.log(JSON.stringify({ type: 'VERIFIED', account, message: 'OSPREY_MODE=testnet osprey run may start' }));
+}
 
 export async function main(args: string[]) {
   const [command = 'run', ...extra] = args;
-  if (command === '--help') { console.log('osprey run | watch | testnet-guard'); return; }
-  if (!['run', 'watch', 'testnet-guard'].includes(command) || extra.length) throw new Error('Usage: osprey run | watch | testnet-guard');
-  if ((process.env.OSPREY_MODE ?? 'paper') !== 'paper') throw new Error('Only paper mode is enabled in this release');
+  if (command === '--help') { console.log(USAGE); return; }
+  if (!['run', 'watch', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
+    throw new Error(USAGE);
+  const mode = (process.env.OSPREY_MODE ?? 'paper') as RunnerMode;
+  if (mode === 'live') throw new Error('Live mode is not enabled in this release');
+  if (mode !== 'paper' && mode !== 'testnet') throw new Error('OSPREY_MODE must be paper or testnet');
+  if (mode === 'testnet' && !HL_IS_TESTNET) throw new Error('OSPREY_MODE=testnet needs VITE_ENABLE_TESTNET=true (bin/osprey sets it)');
+  if (command === 'verify-testnet' && mode !== 'testnet') throw new Error('verify-testnet needs OSPREY_MODE=testnet');
   const host = process.env.HOST ?? '127.0.0.1';
   if (!['localhost', '127.0.0.1', '::1'].includes(host) && !process.env.OSPREY_API_KEY)
     throw new Error('Set OSPREY_API_KEY before binding a network interface');
   const timeout = RATE_POLL_INTERVAL * Number(process.env.OSPREY_MISSED_CYCLES ?? 3);
   if (!Number.isSafeInteger(timeout) || timeout < RATE_POLL_INTERVAL) throw new Error('Invalid OSPREY_MISSED_CYCLES');
   const webhook = process.env.OSPREY_WEBHOOK_URL ? new URL(process.env.OSPREY_WEBHOOK_URL) : null;
-  const path = resolve(process.env.OSPREY_STATE ?? '.osprey/paper.sqlite');
-  if (command === 'testnet-guard' && !existsSync(path)) throw new Error('Start the testnet paper runner first');
+  const path = resolve(process.env.OSPREY_STATE ?? `.osprey/${mode}.sqlite`);
+  if (command === 'testnet-guard' && !existsSync(path)) throw new Error('Start the testnet runner first');
   const guard = command === 'testnet-guard'
-    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY) : null;
+    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY, process.env.OSPREY_ACCOUNT_ADDRESS) : null;
+  if (guard) delete process.env.OSPREY_AGENT_PRIVATE_KEY;
   const hours = Number(process.env.OSPREY_OUTAGE_HOURS ?? 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > 360) throw new Error('OSPREY_OUTAGE_HOURS must be 1..360');
   mkdirSync(dirname(path), { recursive: true });
@@ -32,11 +100,23 @@ export async function main(args: string[]) {
     const response = await fetch(webhook, { method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error('Webhook rejected event');
-  }, Date.now(), true, event => console.log(JSON.stringify(event)));
+  }, Date.now(), true, event => console.log(JSON.stringify(event)), mode);
+  if (command === 'verify-testnet') {
+    try { await verifyTestnet(runner, extra); } finally { runner.db.close(); }
+    return;
+  }
+  // Venue-backed: refuse to start until the venue facts are verified for this account.
+  let venue: LiveVenue | undefined;
+  if (mode === 'testnet' && command !== 'testnet-guard') {
+    const { account, signer } = await venueCredentials();
+    const gap = verificationGap(runner.verifications(VERIFY_NETWORK), account);
+    if (gap) { runner.db.close(); throw new Error('Testnet runner refused: ' + gap); }
+    venue = liveVenue(account, signer);
+  }
   const outage = new OutageCache(hours);
   let watching: Promise<void> | undefined;
   const watch = () => watching ??= runner.watchdog(Date.now(), timeout, process.env.OSPREY_DEADMAN_FLATTEN === 'true',
-    () => marketFrame()).finally(() => { watching = undefined; });
+    () => marketFrame(), venue?.exchange).finally(() => { watching = undefined; });
   const app = command === 'run' ? await buildApp(runner) : null;
   if (app) {
     const root = fileURLToPath(new URL('../../../apps/web/dist/', import.meta.url));
@@ -55,7 +135,8 @@ export async function main(args: string[]) {
       void runner.deliver().catch(report);
       if (guard) { await guard(runner, Date.now(), timeout); return; }
       // In `run` the watchdog has its own timer so a hung cycle cannot delay it.
-      if (app) await runner.cycle(() => marketFrame(outage));
+      if (app && venue) await runner.liveCycle(() => marketFrame(outage), venue);
+      else if (app) await runner.cycle(() => marketFrame(outage));
       else await watch();
     })().catch(report).finally(() => { active = undefined; });
   };
