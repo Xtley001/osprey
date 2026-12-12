@@ -20,6 +20,7 @@ import { Runner, type LiveVenue, type RunnerEvent } from '../src/runner.js';
 import { CappedExchange, LEDGER_LOOKBACK_MS, PERP_CASH, capsFromEnv, fetchVenueEvents, ledgerBaseline, readVenue,
   reconcileLedger, type Caps } from '../src/live.js';
 import { testnetGuard } from '../src/testnetGuard.js';
+import { main } from '../src/cli.js';
 import { formatSoakReport, soakReport } from '../src/soak.js';
 import { VERIFY_NETWORK, checkCumFundingSign, checkHedgeAliases, verificationGap } from '../src/verifyTestnet.js';
 
@@ -74,6 +75,25 @@ function testnetRunner(events: RunnerEvent[] = []) {
 }
 
 describe('testnet runner mode', () => {
+  it('removes the agent key from the runner process environment during startup', async () => {
+    vi.stubEnv('OSPREY_AGENT_PRIVATE_KEY', agent.privateKey);
+    vi.stubEnv('OSPREY_ACCOUNT_ADDRESS', account);
+    vi.stubEnv('OSPREY_MODE', 'testnet');
+    vi.stubEnv('OSPREY_CAP_POSITION_USD', '100');
+    vi.stubEnv('OSPREY_CAP_TOTAL_USD', '400');
+    vi.stubEnv('OSPREY_CAP_ORDERS_PER_MINUTE', '20');
+    vi.stubEnv('OSPREY_STATE', join(mkdtempSync(join(tmpdir(), 'osprey-env-')), 'runner.sqlite'));
+    try {
+      await expect(main(['run'])).rejects.toThrow('network has not been verified');
+      expect('OSPREY_AGENT_PRIVATE_KEY' in process.env).toBe(false);
+      vi.stubEnv('OSPREY_AGENT_PRIVATE_KEY', agent.privateKey);
+      await main(['verify-testnet', '--close-probe', 'ETH']);
+      expect('OSPREY_AGENT_PRIVATE_KEY' in process.env).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('runs against testnet URLs and signs as testnet', () => {
     expect(HL_IS_TESTNET).toBe(true);
   });

@@ -32,6 +32,30 @@ export OSPREY_WEBHOOK_URL=https://...    # optional: your own alert receiver
 
 `npm run osprey -- …` runs the CLI from a checkout. In testnet mode it points every Hyperliquid URL at testnet.
 
+### Windows 11 setup and verification
+
+In Windows PowerShell, run the following once. Enter the **public testnet account address** when asked and the approved **testnet agent private key** at the hidden password prompt. The equivalent GUI is Credential Manager → Windows Credentials → Add a generic credential. Use the same Windows login for provisioning and running the gate.
+
+```powershell
+$account = Read-Host 'Public testnet trading account address'
+cmdkey.exe /generic:osprey-testnet-agent "/user:$account" /pass
+```
+
+From the checkout, allocate a fresh state path outside OneDrive. Keep this same path for the probe, verification, close, all tasks and report. The verification records live in that database.
+
+```powershell
+$repo = (Get-Location).Path
+$launch = Join-Path $repo 'docs\Start-Osprey.ps1'
+$state = Join-Path $env:LOCALAPPDATA ("Osprey\soak-" + [guid]::NewGuid() + ".sqlite")
+& $launch -Mode testnet -State $state -Command verify-testnet -Probe '--probe'
+# Confirm the probe filled both legs. After the next UTC hour and funding payment:
+& $launch -Mode testnet -State $state -Command verify-testnet
+# After verification passes:
+& $launch -Mode testnet -State $state -Command verify-testnet -Probe '--close-probe'
+```
+
+Inspect each result before running the next command. If a signed probe times out, check fills and balances before retrying. The launcher reads the generic credential into memory and starts Node directly with the key in its initial environment. It discards the launch environment's copy immediately. Task definitions and the parent shell environment contain only nonsecret settings.
+
 ## 3. Verify the venue facts (once per account, required)
 
 The strategy's P&L depends on two facts that only the venue can confirm: the sign of `cumFunding`, and the perp-to-spot hedge table (BTC→UBTC, ETH→UETH, SOL→USOL). The runner refuses to start until both are verified for this account.
@@ -55,6 +79,32 @@ npm run osprey -- watch           # an independent watchdog; add OSPREY_DEADMAN_
 npm run osprey -- testnet-guard   # keeps Hyperliquid's dead-man switch (scheduleCancel) armed for this account
 ```
 
+On Windows, register the three tasks after verification and a confirmed flat account. Run in the same PowerShell session as above. The tasks share the fixed state path and resume at sign-in. `-Restart` relaunches a process one minute after any exit and appends the exit code to `<state>.<command>.launcher.log`; Task Scheduler's own restart setting does not fire on a non-zero exit, and the guards exit until the runner has created the state file. Keep the machine awake and the owner signed in for the measurement window. Locking the session is fine.
+
+```powershell
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+foreach ($role in 'run','watch','testnet-guard') {
+    $argsForTask = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Mode testnet -State "{1}" -Command {2} -Restart' -f $launch,$state,$role
+    $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument $argsForTask -WorkingDirectory $repo
+    Register-ScheduledTask -TaskName "Osprey-testnet-$role" -Principal $principal -Action $action -Trigger $trigger -Settings $settings -ErrorAction Stop
+}
+Start-ScheduledTask -TaskName Osprey-testnet-run
+# Once status shows the intended venueAccount and a fresh heartbeat:
+Invoke-RestMethod http://127.0.0.1:8787/v1/engine/status
+Start-ScheduledTask -TaskName Osprey-testnet-watch
+Start-ScheduledTask -TaskName Osprey-testnet-testnet-guard
+```
+
+Record UTC time, heartbeat, trade counts, block status and reconciliation counters from status in `docs/soak-log.md` every few hours. Record outages and recoveries. On a mismatch, preserve the database and collect the last difference and unknown records. Leave the mismatch unacknowledged. Fix and test its cause before allocating another fresh state. Disable and stop the old tasks, then confirm no Osprey process survived (stopping a task ends PowerShell, not always its node child) and check account exposure before restarting:
+
+```powershell
+'run','watch','testnet-guard' | ForEach-Object { Disable-ScheduledTask "Osprey-testnet-$_"; Stop-ScheduledTask "Osprey-testnet-$_" }
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*osprey.mjs*' | Select-Object ProcessId, CommandLine
+```
+
 The runner starts armed and enabled. Leave it alone for at least 72 hours. Each cycle (every 30 seconds) it does the following:
 
 1. Re-reads the account from Hyperliquid.
@@ -62,7 +112,7 @@ The runner starts armed and enabled. Leave it alone for at least 72 hours. Each 
 3. Repairs hedges.
 4. Then trades.
 
-If something is unexplained, it sends `RECONCILE_MISMATCH` and stops opening positions; exits and hedge repair continue. Inspect the difference with `GET /v1/engine/status`: look at `blocked`, `stats.lastDifference` and `stats.unknownRecords`. Once you understand it, resume with `POST /v1/engine/acknowledge`. **An acknowledged mismatch still fails the soak.** Fix the cause and start a new soak with a fresh `OSPREY_STATE`.
+If something is unexplained, the runner sends `RECONCILE_MISMATCH` and stops opening positions. Exits and hedge repair continue. Inspect `blocked`, `stats.lastDifference` and `stats.unknownRecords` with `GET /v1/engine/status`. **Any mismatch fails the soak.** Leave it unacknowledged, fix the cause and repeat verification and the soak with a fresh `OSPREY_STATE`.
 
 A missed heartbeat (no cycle for 90 seconds) disarms the runner. Re-arm and enable it from the dashboard once data is flowing again. The report counts missed heartbeats.
 
@@ -124,3 +174,34 @@ npm run osprey -- guard    # keeps the mainnet dead-man switch armed for this ac
 The live runner starts **disarmed**. In the dashboard (or `POST /v1/engine/arm`, then `POST /v1/engine/enable`), arm it first, then enable entries as a separate step. Don't raise `OSPREY_LIVE_CAP_USD` above $200 (`OSPREY_LIVE_CAP_OVERRIDE=1`) until the canary is clean and the external review in [SECURITY-REVIEW.md](./SECURITY-REVIEW.md) is done.
 
 A pass is necessary but not sufficient for live trading. A.4 also requires a 7-day mainnet canary with a capped account, and H.4 an external review of the executor and key handling.
+
+### Windows canary commands for the owner
+
+After 72 hours, generate the report from the measured state in the original PowerShell session:
+
+```powershell
+$env:OSPREY_STATE = $state
+node packages/server/bin/osprey.mjs soak-report --out soak-report.json
+if ($LASTEXITCODE -ne 0) { throw 'Soak gate failed' }
+```
+
+After every criterion passes, retire the soak tasks and verify that their processes have exited and the dashboard port is free. For the seven-day canary, fund a separate mainnet account with at most $200 and approve a new agent. Provision this separate credential at the password prompt. Run these commands yourself from the checkout in an interactive Windows PowerShell console.
+
+```powershell
+$account = Read-Host 'Public mainnet canary account address'
+cmdkey.exe /generic:osprey-live-agent "/user:$account" /pass
+$state = Join-Path $env:LOCALAPPDATA ("Osprey\canary-" + [guid]::NewGuid() + ".sqlite")
+$report = (Resolve-Path .\soak-report.json).Path
+$launch = (Resolve-Path .\docs\Start-Osprey.ps1).Path
+$state  # Copy this exact public path for the other two terminals and any restart.
+& $launch -Mode live -State $state -Report $report -Command run
+```
+
+Type the displayed `LIVE <account> 200` confirmation yourself. In each of two additional PowerShell terminals in the checkout, set `$state = Read-Host 'Paste the canary state path'` using the same path, then run one command per terminal:
+
+```powershell
+& .\docs\Start-Osprey.ps1 -Mode live -State $state -Report .\soak-report.json -Command watch
+& .\docs\Start-Osprey.ps1 -Mode live -State $state -Report .\soak-report.json -Command guard
+```
+
+Check the dashboard account and supervisor health before arming and enabling. Keep the account and caps in place throughout the seven days and record reconciliation and exposure before ending the run.
