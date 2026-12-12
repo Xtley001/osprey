@@ -31,7 +31,7 @@ Osprey runs a funding-rate carry on Hyperliquid: it shorts a perp and holds the 
 | # | Threat | Intended control | Where |
 |---|---|---|---|
 | T1 | Key disclosure via disk, logs, state DB, crash dumps or child processes | The key is read from env once, then deleted from `process.env`. It is held only as an `ethers.Wallet`, never serialized, and never in the state, events or logs. Docs say to load it from the OS keychain. | `packages/server/src/cli.ts` (`venueCredentials`), `packages/engine/src/signing.ts` |
-| T2 | Using the account key instead of an agent key | Docs and the error text ask for an agent. `verify-testnet` checks the agent is approved by `OSPREY_ACCOUNT_ADDRESS` (`extraAgents`). Live mode has no equivalent check yet; see the open questions. | `packages/server/src/verifyTestnet.ts` |
+| T2 | Using the account key instead of an agent key | Live run, watch and both guard command names reject a signer matching the account and require a current approval via `extraAgents` at startup. | `packages/server/src/cli.ts`, `packages/server/src/verifyTestnet.ts` (`checkAgent`, `requireApprovedAgent`), `packages/server/src/testnetGuard.ts` |
 | T3 | Signatures that sign the wrong thing or for the wrong network | L1 actions are signed with `@nktkas/hyperliquid/signing` `signL1Action`: msgpack action hash, phantom agent with source `a` on mainnet and `b` on testnet. The fake venue recovers and checks the signer. Testnet is detected from the flag or the URL, and live refuses testnet endpoints (and vice versa). | `packages/engine/src/api/hyperliquid.ts` (`signL1`, `signAndPost`, `HL_IS_TESTNET`) |
 | T4 | Replay or nonce misuse | A monotonic nonce per signer. After a nonce rejection (the action was not applied), it re-signs with a later nonce, up to 4 times. | `NonceSource` in `packages/engine/src/api/marketMetadata.ts`, `signAndPost` |
 | T5 | Oversized or runaway orders from a strategy bug, a bad price or a loop | `CappedExchange` refuses before signing: per-position notional, total notional, a long perp, a perp buy larger than the short, a spot buy beyond the short, and more than N orders per minute. Caps have no defaults. Live caps must be ≤ the live cap. Entries are also sized under the caps, and taker orders are bounded by a slippage limit. | `packages/server/src/live.ts`, `packages/server/src/liveGate.ts`, `packages/engine/src/exec/executor.ts` |
@@ -82,10 +82,12 @@ Osprey runs a funding-rate carry on Hyperliquid: it shorts a perp and holds the 
 ### Dependencies
 - [ ] Audit `@nktkas/hyperliquid` 0.33.3 (signing subpath only), `@noble/hashes` and `ethers` at the locked versions.
 
-## Open questions for the reviewer
+## Findings and decisions for the reviewer
 
-1. Live mode does not yet check, at startup, that the key is an approved agent of `OSPREY_ACCOUNT_ADDRESS` (mainnet `extraAgents`), or refuse when the key is the account key itself. Testnet does check this. Should live?
-2. Should the soak report be signed, for example by the testnet agent key, so the live gate can verify it?
-3. Is a per-day loss limit needed at the executor level, in addition to the strategy's drawdown and per-pair loss limits?
+Paths above use the repository root. Short server source names resolve under `packages/server/src/`, the CLI launcher under `packages/server/bin/` and the executor under `packages/engine/src/exec/`. See `SECURITY.md` for disclosure.
+
+1. **Agent identity.** Live startup compares addresses case-insensitively before querying the venue. Missing approval, expired approval or lookup failure aborts startup. Review the startup-only lifetime of this check. The guard signs scheduled cancels and skips the report and TTY gates. Testnet probe commands bypass the normal verification checks. Testnet run and watch reuse verification records bound to the account, without comparing the current signer to the recorded agent.
+2. **Report authenticity.** `checkSoakReport` checks numeric consistency, age and criteria. It trusts the input for the venue verification verdict and has no trusted signer binding. An operator with the testnet key can sign invented numbers. Decide whether operator attestation suffices or independent provenance is required.
+3. **Daily loss.** `CappedExchange.place` limits order frequency and exposure. It has no daily P&L accounting. The order counter is local to each instance, resets on restart and excludes cancels. Decide whether a daily loss budget is required and define its valuation, reset time and treatment of exposure-reducing orders.
 
 Report findings to the maintainers privately (see the repository's security policy) before publishing.
