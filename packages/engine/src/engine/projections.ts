@@ -10,7 +10,7 @@
  *
  * TODO(fundingkit): replace roundTripCost with `round_trip_cost`, netCarry with
  * `net_carry` and breakevenHours with `breakeven_hours` from the `fundingkit`
- * npm package once it is published (github.com/Xtley001/fundingkit,
+ * npm package when release 0.1.0 is published (github.com/Xtley001/fundingkit,
  * docs/functions/*.md). fundingkit takes fees in bps per side and the hold as
  * an interval string ("168h"); these take decimals and hours.
  */
