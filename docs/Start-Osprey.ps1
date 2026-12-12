@@ -5,13 +5,20 @@ param(
     [Parameter(Mandatory)][string]$State,
     [Parameter(Mandatory)][ValidateSet('run','watch','guard','testnet-guard','verify-testnet')][string]$Command,
     [ValidateSet('--probe','--close-probe')][string]$Probe,
-    [string]$Report
+    [string]$Report,
+    # Relaunch after any exit, one minute apart, for scheduled tasks. Task Scheduler's own
+    # restart-on-failure fires only when a task cannot launch, not when node exits non-zero,
+    # and a guard started at sign-in exits until the runner has created its state.
+    [switch]$Restart
 )
 $ErrorActionPreference = 'Stop'
 if ($Mode -eq 'live' -and ($Command -in 'verify-testnet','testnet-guard' -or !$Report -or $env:OSPREY_LIVE_CAP_OVERRIDE)) {
     throw 'Canary requires a soak report, the default cap policy and run, watch or guard.'
 }
 if ($Probe -and $Command -ne 'verify-testnet') { throw 'Probe requires verify-testnet.' }
+if ($Restart -and ($Command -eq 'verify-testnet' -or ($Mode -eq 'live' -and $Command -eq 'run'))) {
+    throw 'Restart is for unattended testnet run, watch and guard tasks only.'
+}
 if (![IO.Path]::IsPathRooted($State)) { throw 'Supply an absolute state path.' }
 
 if (!('OspreyWindowsCredential' -as [type])) {
@@ -70,15 +77,21 @@ if ($Mode -eq 'live') {
 } else {
     $vars['OSPREY_CAP_TOTAL_USD'] = '400'
 }
-$credential = [OspreyWindowsCredential]::Read("osprey-$Mode-agent")
-if ($credential.UserName -notmatch '^0x[0-9a-fA-F]{40}$') { throw 'Credential username must be the public trading account address.' }
-try {
-    $vars['OSPREY_ACCOUNT_ADDRESS'] = $credential.UserName
-    $vars['OSPREY_AGENT_PRIVATE_KEY'] = $credential.Password
-    $child = [Diagnostics.Process]::Start($start)
-} finally {
-    $vars.Remove('OSPREY_AGENT_PRIVATE_KEY')
-    $credential = $null
+$log = "$State.$Command.launcher.log"
+while ($true) {
+    $credential = [OspreyWindowsCredential]::Read("osprey-$Mode-agent")
+    if ($credential.UserName -notmatch '^0x[0-9a-fA-F]{40}$') { throw 'Credential username must be the public trading account address.' }
+    try {
+        $vars['OSPREY_ACCOUNT_ADDRESS'] = $credential.UserName
+        $vars['OSPREY_AGENT_PRIVATE_KEY'] = $credential.Password
+        $child = [Diagnostics.Process]::Start($start)
+    } finally {
+        $vars.Remove('OSPREY_AGENT_PRIVATE_KEY')
+        $credential = $null
+    }
+    $child.WaitForExit()
+    $code = $child.ExitCode
+    if (!$Restart) { exit $code }
+    Add-Content -LiteralPath $log -Value ('{0:u} {1} exited with {2}; restarting in 60s' -f [DateTime]::UtcNow, $Command, $code)
+    Start-Sleep -Seconds 60
 }
-$child.WaitForExit()
-exit $child.ExitCode

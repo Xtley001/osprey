@@ -79,7 +79,7 @@ npm run osprey -- watch           # an independent watchdog; add OSPREY_DEADMAN_
 npm run osprey -- testnet-guard   # keeps Hyperliquid's dead-man switch (scheduleCancel) armed for this account
 ```
 
-On Windows, register the three tasks after verification and a confirmed flat account. Run in the same PowerShell session as above. The tasks share the fixed state path, restart on failure at one-minute intervals and resume at sign-in. Keep the machine awake and the owner signed in for the measurement window. Locking the session is fine.
+On Windows, register the three tasks after verification and a confirmed flat account. Run in the same PowerShell session as above. The tasks share the fixed state path and resume at sign-in. `-Restart` relaunches a process one minute after any exit and appends the exit code to `<state>.<command>.launcher.log`; Task Scheduler's own restart setting does not fire on a non-zero exit, and the guards exit until the runner has created the state file. Keep the machine awake and the owner signed in for the measurement window. Locking the session is fine.
 
 ```powershell
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -87,7 +87,7 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 foreach ($role in 'run','watch','testnet-guard') {
-    $argsForTask = '-NoProfile -NonInteractive -File "{0}" -Mode testnet -State "{1}" -Command {2}' -f $launch,$state,$role
+    $argsForTask = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Mode testnet -State "{1}" -Command {2} -Restart' -f $launch,$state,$role
     $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument $argsForTask -WorkingDirectory $repo
     Register-ScheduledTask -TaskName "Osprey-testnet-$role" -Principal $principal -Action $action -Trigger $trigger -Settings $settings -ErrorAction Stop
 }
@@ -98,7 +98,12 @@ Start-ScheduledTask -TaskName Osprey-testnet-watch
 Start-ScheduledTask -TaskName Osprey-testnet-testnet-guard
 ```
 
-Record UTC time, heartbeat, trade counts, block status and reconciliation counters from status in `docs/soak-log.md` every few hours. Record outages and recoveries. On a mismatch, preserve the database and collect the last difference and unknown records. Leave the mismatch unacknowledged. Fix and test its cause before allocating another fresh state. Disable and stop the old tasks and confirm account exposure before restarting.
+Record UTC time, heartbeat, trade counts, block status and reconciliation counters from status in `docs/soak-log.md` every few hours. Record outages and recoveries. On a mismatch, preserve the database and collect the last difference and unknown records. Leave the mismatch unacknowledged. Fix and test its cause before allocating another fresh state. Disable and stop the old tasks, then confirm no Osprey process survived (stopping a task ends PowerShell, not always its node child) and check account exposure before restarting:
+
+```powershell
+'run','watch','testnet-guard' | ForEach-Object { Disable-ScheduledTask "Osprey-testnet-$_"; Stop-ScheduledTask "Osprey-testnet-$_" }
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*osprey.mjs*' | Select-Object ProcessId, CommandLine
+```
 
 The runner starts armed and enabled. Leave it alone for at least 72 hours. Each cycle (every 30 seconds) it does the following:
 
