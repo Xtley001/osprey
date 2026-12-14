@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import { DEFAULT_EXEC_OPTIONS, FillRecorder, HL_IS_TESTNET, HyperliquidClient, HyperliquidExchange, RATE_POLL_INTERVAL,
   buildAgentSigner, enterPosition, exitPosition, hlInfo } from '@osprey/engine';
+import { Shadow } from '@osprey/engine/src/shadow';
 import { buildApp } from './app.js';
 import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
@@ -135,7 +136,9 @@ export async function main(args: string[]) {
     const response = await fetch(webhook, { method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error('Webhook rejected event');
-  }, Date.now(), mode !== 'live' /* live never starts armed: arm, then enable */, event => console.log(JSON.stringify(event)), mode);
+  }, Date.now(), mode !== 'live' /* live never starts armed: arm, then enable */, event => console.log(JSON.stringify(event)), mode,
+  // Shadow mode (L8, OSPREY_SHADOW=on): records each decision beside fundingkit's. Never changes one.
+  command === 'run' ? Shadow.fromEnv(process.env, dirname(path)) : undefined);
   if (command === 'verify-testnet') {
     try { await verifyTestnet(runner, extra); } finally { runner.db.close(); }
     return;
