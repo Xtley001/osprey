@@ -1,0 +1,8 @@
+{
+  "name": "fundingkit-wasm",
+  "version": "0.0.1",
+  "license": "MIT OR Apache-2.0",
+  "type": "commonjs",
+  "main": "fundingkit_wasm.js",
+  "types": "fundingkit_wasm.d.ts"
+}
