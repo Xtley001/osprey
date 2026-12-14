@@ -89,3 +89,97 @@ export async function shadowCheckCommand(args: string[]) {
   if (!report.clean || problems.length) process.exitCode = 1;
   return { report, problems };
 }
+
+// ── Read-only shadow run (L8.5) ──────────────────────────────────────────────
+
+/** Environment variables that could hold a key. Shadow mode refuses to start if any is set. */
+const KEY_LIKE = /PRIVATE_KEY|MNEMONIC|SECRET|SEED_PHRASE|API_SECRET/i;
+
+/**
+ * Read-only means no keys loaded and no orders placed. Throws unless the
+ * environment is paper mode with no key-like variable set.
+ */
+export function assertReadOnly(env: Record<string, string | undefined>) {
+  const mode = env.OSPREY_MODE ?? 'paper';
+  if (mode !== 'paper') throw new Error(`Shadow run refused: OSPREY_MODE=${mode}. It runs read-only in paper mode only.`);
+  const keys = Object.keys(env).filter(k => KEY_LIKE.test(k) && env[k]);
+  if (keys.length) throw new Error(`Shadow run refused: ${keys.join(', ')} set. Shadow mode loads no keys; unset them.`);
+}
+
+/**
+ * A fetch that refuses every request to an order endpoint (Hyperliquid's
+ * POST /exchange: orders, cancels, transfers, leverage). Market data (/info)
+ * passes through.
+ */
+export function noOrdersFetch(inner: typeof fetch): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (/\/exchange\/?(\?|$)/.test(new URL(url, 'http://x').pathname + '?')) throw new Error('Shadow run: order endpoint refused (' + url + ')');
+    return inner(input, init);
+  }) as typeof fetch;
+}
+
+/** Install the guard and prove it holds before the first cycle. */
+export async function installNoOrdersGuard(exchangeUrl: string) {
+  globalThis.fetch = noOrdersFetch(globalThis.fetch);
+  try {
+    await fetch(exchangeUrl, { method: 'POST', body: '{}' });
+  } catch (e) {
+    if (String(e).includes('order endpoint refused')) return;
+    throw e;
+  }
+  throw new Error('Shadow run refused: the order-endpoint guard did not hold');
+}
+
+export interface ShadowRunOptions {
+  /** Market frames; default live Hyperliquid data via marketFrame(). */
+  load?: () => Promise<import('./paper.js').MarketFrame>;
+  /** Stop after this many cycles (tests); default run until SIGINT/SIGTERM. */
+  cycles?: number;
+  now?: () => number;
+  intervalMs?: number;
+}
+
+/**
+ * `osprey shadow`: the paper runner on live market data with shadow mode on.
+ * Paper fills only (FakeHyperliquid), no keys, no order endpoint. Refuses to
+ * start if fundingkit cannot load: a shadow run without fundingkit records nothing.
+ */
+export async function shadowRunCommand(env: Record<string, string | undefined> = process.env, opts: ShadowRunOptions = {}) {
+  assertReadOnly(env);
+  const { HL_REST_URL, RATE_POLL_INTERVAL } = await import('@osprey/engine');
+  await installNoOrdersGuard(HL_REST_URL + '/exchange');
+  const path = resolve(env.OSPREY_STATE ?? '.osprey/shadow.sqlite');
+  mkdirSync(dirname(path), { recursive: true });
+  const shadow = Shadow.fromEnv({ ...env, OSPREY_SHADOW: 'on' }, dirname(path));
+  if (!shadow) throw new Error('Shadow run refused: fundingkit did not load (see the warning above)');
+  const { Runner } = await import('./runner.js');
+  const { marketFrame } = await import('./paper.js');
+  const { OutageCache } = await import('./outage.js');
+  const outage = new OutageCache(Number(env.OSPREY_OUTAGE_HOURS ?? 24));
+  const load = opts.load ?? (() => marketFrame(outage));
+  const now = opts.now ?? Date.now;
+  const runner = new Runner(path, undefined, now(), true, e => console.log(JSON.stringify(e)), 'paper', shadow);
+  console.log(JSON.stringify({ type: 'SHADOW_STARTED', state: path, records: shadowDir({ ...env, OSPREY_STATE: path }),
+    readOnly: { keys: 'none', orders: 'paper only; /exchange refused' } }));
+  let done = 0;
+  try {
+    await new Promise<void>(finish => {
+      let active = false;
+      const tick = async () => {
+        if (active) return;
+        active = true;
+        try { await runner.cycle(load, now()); }
+        catch (e) { console.error(JSON.stringify({ type: 'SHADOW_CYCLE_ERROR', message: String(e) })); }
+        finally { active = false; }
+        if (opts.cycles !== undefined && ++done >= opts.cycles) stop();
+      };
+      const timer = setInterval(() => void tick(), opts.intervalMs ?? RATE_POLL_INTERVAL);
+      const stop = () => { clearInterval(timer); finish(); };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      void tick();
+    });
+  } finally { runner.db.close(); }
+  return { cycles: done, shadow: shadow.stats };
+}
