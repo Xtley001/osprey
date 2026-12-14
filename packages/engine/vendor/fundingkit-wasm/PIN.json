@@ -1,0 +1,14 @@
+{
+  "repo": "github.com/Xtley001/fundingkit",
+  "commit": "a256382d3ada84cc3337ea401faccbce88f6e99d",
+  "built": {
+    "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+    "wasmPack": "wasm-pack 0.15.1"
+  },
+  "files": {
+    "fundingkit_wasm.js": "e4610b1ae3e5d4949cd78086fa0a1334348ef2162f63777f403a1afe180a9321",
+    "fundingkit_wasm.d.ts": "dae1fb2356eb334a24f7c67984166e76b7bf5bc04e4c6d8333c1b958bbe8800d",
+    "fundingkit_wasm_bg.wasm": "896c576121c7e29b464d17edb112375326c3b016234cd42fd2bc12197291ddfa",
+    "package.json": "9aedbd1063f3e668371b88af232fc73f13d6304bb2aabb476928ce2b430e754e"
+  }
+}

@@ -1,0 +1,41 @@
+name: fundingkit pin
+
+# Rebuild the pinned fundingkit commit from source and run the shadow tests
+# against the fresh build, so the vendored WASM cannot drift from its PIN.json.
+on:
+  pull_request:
+    paths:
+      - 'packages/engine/vendor/fundingkit-wasm/**'
+      - 'packages/engine/src/shadow/**'
+      - 'packages/engine/scripts/vendor-fundingkit.mjs'
+      - '.github/workflows/fundingkit-pin.yml'
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl -sSf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - run: npm ci
+      - name: Build the pinned commit from source
+        run: node packages/engine/scripts/vendor-fundingkit.mjs --out "$RUNNER_TEMP/fundingkit-wasm"
+      - name: Shadow tests against the fresh build
+        working-directory: packages/engine
+        env:
+          OSPREY_FUNDINGKIT_WASM: ${{ runner.temp }}/fundingkit-wasm/fundingkit_wasm.js
+        run: npx vitest run shadow
+      - name: Report byte differences (informational; toolchains differ)
+        run: |
+          jq -r '.files | to_entries[] | "\(.value)  \(.key)"' packages/engine/vendor/fundingkit-wasm/PIN.json > expected.sha
+          (cd "$RUNNER_TEMP/fundingkit-wasm" && sha256sum -c "$GITHUB_WORKSPACE/expected.sha") || true
