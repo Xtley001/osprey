@@ -124,3 +124,8 @@ export async function runAllScenarios(shadow?: { shadow: Shadow; lines: ShadowLi
     for (const funding of FUNDING_CASES) out.push(await runScenario(path, funding, shadow));
   return out;
 }
+
+/** One market frame of a recorded scenario (for tests of the shadow run command). */
+export function scenarioFrame(path: keyof typeof PRICE_PATHS, funding: FundingCase, step: number): MarketFrame {
+  return frameAt(factors(path), step % STEPS, funding.rate);
+}
