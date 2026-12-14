@@ -5,6 +5,7 @@ import { DEFAULT_HARVEST_CONFIG, DEFAULT_EXEC_OPTIONS, FillRecorder, HL_REST_URL
   runHarvestCycle, updateRateEma, type ExchangeClient, type ExecOptions, type HarvestConfig,
   type Position, type RegimeLabel } from '@osprey/engine';
 import type { FakeVenueConfig } from '@osprey/engine/src/testing/fakeHyperliquid';
+import type { Shadow, ShadowCycleInput } from '@osprey/engine/src/shadow';
 import { PaperExchange, paperOptions, restore, snapshot, type MarketFrame } from './paper.js';
 import { outageCapacity, outageCapacityFor } from './outage.js';
 import { HEDGE_PRICE_TOLERANCE } from './verifyTestnet.js';
@@ -86,7 +87,9 @@ export class Runner {
   private delivering: Promise<void> | undefined;
   private deliverAgain = false;
   constructor(path: string, private readonly onEvent: OnEvent = () => {}, now = Date.now(), start = false,
-    private readonly log: (event: RunnerEvent) => void = () => {}, mode: RunnerMode = 'paper') {
+    private readonly log: (event: RunnerEvent) => void = () => {}, mode: RunnerMode = 'paper',
+    /** Shadow mode (L8): records each decision with fundingkit beside it. Never changes a decision. */
+    private readonly shadow?: Shadow) {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS runner (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, state TEXT NOT NULL);
@@ -380,14 +383,28 @@ export class Runner {
     for (const rate of rates) if (Number.isFinite(rate.currentRate))
       memory.rateEma[rate.symbol] = updateRateEma(memory.rateEma[rate.symbol], rate.currentRate, now - memory.emaAt, span);
     memory.emaAt = now;
+    const prevAvg = memory.prevAvg;
     const detected = detectRegime(rates, memory.prevAvg, memory.regime, now);
     memory.prevAvg = detected.nextPrevAvg;
     memory.regime = { label: detected.regime.label, since: detected.since };
     memory.cooldownUntil = applyCooldowns(memory.cooldownUntil, [], state.config, now);
+    const marginBuffer = margin > 0 ? 100 * (1 - venue.marginUsed() / margin) : 0;
+    const roundTripFees = 2 * (venue.fees.perpTaker + venue.fees.spotTaker);
+    const canEnter = (coin: string) => tradable.has(coin) && Object.hasOwn(outageMoves, coin);
     const { actions } = runHarvestCycle(rates, state.positions, detected.regime,
-      state.config, state.equity, state.peak, margin > 0 ? 100 * (1 - venue.marginUsed() / margin) : 0,
-      2 * (venue.fees.perpTaker + venue.fees.spotTaker), coin => tradable.has(coin) && Object.hasOwn(outageMoves, coin),
+      state.config, state.equity, state.peak, marginBuffer, roundTripFees, canEnter,
       { now, rateEma: memory.rateEma, cooldownUntil: memory.cooldownUntil });
+    // Shadow (L8): a copy of what the strategy saw. Never changes what happens next.
+    const shadowIn = this.shadow && shadowInput(() => ({ now, mode: state.mode, rates, positions: state.positions,
+      config: state.config, regime: { prevAvg, label: detected.regime.label, trend: detected.regime.trend,
+        marketAvgRate: detected.regime.marketAvgRate }, equity: state.equity, peak: state.peak, marginBuffer,
+      margin: { accountValue: margin, maintenanceMargin: venue.maintenanceMargin(), marginUsed: venue.marginUsed(),
+        perps: [...venue.perpPositions].map(([name, p]) => ({ name, szi: p.szi, mark: venue.perp(name).mark,
+          maxLeverage: venue.perp(name).maxLeverage })) },
+      reduction, fees: { ...venue.fees }, roundTripFees, rateEma: memory.rateEma,
+      canEnter: rates.map(r => r.symbol).filter(canEnter), cooldownUntil: memory.cooldownUntil, actions,
+      outage: { moves: outageMoves, perpTaker: venue.fees.perpTaker, sizing: [],
+        maxLeverage: Object.fromEntries(frame.perps.map(p => [p.name, p.maxLeverage])) } }));
     for (const action of actions) {
       if (action.type === 'SKIP') continue;
       if (action.type === 'EXIT' || action.type === 'ROTATE') {
@@ -401,8 +418,10 @@ export class Runner {
       const pair = pairs.get(coin)!;
       if (!tradable.has(coin) || state.positions.some(p => p.symbol === coin) ||
         state.positions.length >= state.config.maxPositions) continue;
-      const notional = Math.min(state.config.capitalPerPosition / 2,
-        outageCapacity(venue, outageMoves, coin),
+      const capacity = outageCapacity(venue, outageMoves, coin);
+      shadowIn?.outage?.sizing.push({ coin, old: capacity, accountValue: venue.accountValue(),
+        held: [...venue.perpPositions].map(([symbol, p]) => ({ coin: symbol, notional: Math.abs(p.szi) * venue.perp(symbol).mark })) });
+      const notional = Math.min(state.config.capitalPerPosition / 2, capacity,
         venue.spotBalance('USDC') * state.config.marginUtilization / (1 + venue.fees.spotTaker));
       if (notional < venue.minNotional) continue;
       const firstFill = venue.fills.length;
@@ -418,6 +437,7 @@ export class Runner {
       state.positions.push(pos);
       emit(result.status === 'entered' ? 'ENTRY' : 'UNHEDGED', coin, result.status);
     }
+    if (shadowIn) this.shadow!.observe(shadowIn);
     state.account = snapshot(venue);
     recordFills(ex, state);
     state.markets = frame;
@@ -558,6 +578,7 @@ export class Runner {
     for (const rate of rates) if (Number.isFinite(rate.currentRate))
       memory.rateEma[rate.symbol] = updateRateEma(memory.rateEma[rate.symbol], rate.currentRate, now - memory.emaAt, span);
     memory.emaAt = now;
+    const prevAvg = memory.prevAvg;
     const detected = detectRegime(rates, memory.prevAvg, memory.regime, now);
     memory.prevAvg = detected.nextPrevAvg;
     memory.regime = { label: detected.regime.label, since: detected.since };
@@ -568,10 +589,23 @@ export class Runner {
       return mid !== undefined && Math.abs(mid / p.mark - 1) <= HEDGE_PRICE_TOLERANCE;
     }).map(p => p.name));
     const marginFree = snap.accountValue > 0 ? 100 * (1 - snap.maintenanceMargin / snap.accountValue) : 0;
+    const roundTripFees = 2 * (fees.perpTaker + fees.spotTaker);
+    const canEnter = (coin: string) => !state.blocked && tradable.has(coin) && Object.hasOwn(outageMoves, coin);
     const { actions } = runHarvestCycle(rates, state.positions, detected.regime, state.config, state.equity, state.peak,
-      marginFree, 2 * (fees.perpTaker + fees.spotTaker),
-      coin => !state.blocked && tradable.has(coin) && Object.hasOwn(outageMoves, coin),
+      marginFree, roundTripFees, canEnter,
       { now, rateEma: memory.rateEma, cooldownUntil: memory.cooldownUntil });
+    const maxLeverage = (c: string) => frame.perps.find(p => p.name === c)?.maxLeverage ?? 0;
+    // Shadow (L8): a copy of what the strategy saw. Never changes what happens next.
+    const shadowIn = this.shadow && shadowInput(() => ({ now, mode: state.mode, rates, positions: state.positions,
+      config: state.config, regime: { prevAvg, label: detected.regime.label, trend: detected.regime.trend,
+        marketAvgRate: detected.regime.marketAvgRate }, equity: state.equity, peak: state.peak, marginBuffer: marginFree,
+      margin: { accountValue: snap.accountValue, maintenanceMargin: snap.maintenanceMargin,
+        perps: Object.entries(snap.perps).map(([name, p]) => ({ name, szi: p.szi,
+          mark: frame.perps.find(m => m.name === name)?.mark ?? NaN, maxLeverage: maxLeverage(name) })) },
+      reduction, fees: { ...fees }, roundTripFees, rateEma: memory.rateEma,
+      canEnter: rates.map(r => r.symbol).filter(canEnter), cooldownUntil: memory.cooldownUntil, actions,
+      outage: { moves: outageMoves, perpTaker: fees.perpTaker, sizing: [],
+        maxLeverage: Object.fromEntries(frame.perps.map(p => [p.name, p.maxLeverage])) } }));
     let totalNotional = snap.totalNotional;
     for (const action of actions) {
       if (action.type === 'SKIP') continue;
@@ -592,10 +626,10 @@ export class Runner {
         state.positions.length >= state.config.maxPositions) continue;
       const held = state.positions.map(p => ({ coin: p.symbol, notional: Math.abs(snap.perps[p.symbol]?.szi ?? 0) * p.currentPrice }));
       const usdc = snap.balances.USDC ?? 0;
+      const capacity = outageCapacityFor(snap.accountValue, held, outageMoves, maxLeverage, coin, fees.perpTaker);
+      shadowIn?.outage?.sizing.push({ coin, old: capacity, accountValue: snap.accountValue, held: structuredClone(held) });
       const notional = Math.min(state.config.capitalPerPosition / 2, venue.caps.maxPositionUsd,
-        venue.caps.maxTotalUsd - totalNotional,
-        outageCapacityFor(snap.accountValue, held, outageMoves,
-          c => frame.perps.find(p => p.name === c)?.maxLeverage ?? 0, coin, fees.perpTaker),
+        venue.caps.maxTotalUsd - totalNotional, capacity,
         usdc * state.config.marginUtilization / (1 + fees.spotTaker));
       // Leave room for rounding and price moves inside the caps.
       const sized = notional * 0.98;
@@ -615,6 +649,7 @@ export class Runner {
       totalNotional += pos.notional;
       emit(result.status === 'entered' ? 'ENTRY' : 'UNHEDGED', coin, result.status);
     }
+    if (shadowIn) this.shadow!.observe(shadowIn);
     state.heartbeat = now;
     state.missed = false;
     state.flattenBlocked = false;
@@ -646,6 +681,10 @@ export class Runner {
   }
 }
 
+/** A deep copy of the shadow input, or undefined if building it fails: shadow mode never breaks a cycle. */
+function shadowInput(build: () => ShadowCycleInput): ShadowCycleInput | undefined {
+  try { return structuredClone(build()); } catch { return undefined; }
+}
 /** Coins with any local or paper-venue exposure. */
 function heldCoins(state: State) {
   const coins = new Set(state.positions.map(p => p.symbol));
