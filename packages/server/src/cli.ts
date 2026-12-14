@@ -6,6 +6,7 @@ import { DEFAULT_EXEC_OPTIONS, FillRecorder, HL_IS_TESTNET, HyperliquidClient, H
   buildAgentSigner, enterPosition, exitPosition, hlInfo } from '@osprey/engine';
 import { Shadow } from '@osprey/engine/src/shadow';
 import { buildApp } from './app.js';
+import { shadowCheckCommand, shadowReportCommand } from './shadowCli.js';
 import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
 import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './runner.js';
@@ -14,7 +15,8 @@ import { checkSoakReport, confirmationPhrase, liveCapFromEnv, liveCaps, typedCon
 import { formatSoakReport, soakReport } from './soak.js';
 import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
 
-const USAGE = 'Usage: osprey run | watch | guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE]';
+const USAGE = 'Usage: osprey run | watch | guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE] | ' +
+  'shadow-report [--date D | --from D --to D] [--dir DIR] [--out FILE] | shadow-check [--out FILE]';
 
 /** Account and agent key for venue-backed modes. The key is read once and removed from the environment. */
 async function venueCredentials() {
@@ -94,6 +96,8 @@ export async function main(args: string[]) {
   const [command = 'run', ...extra] = args;
   if (command === '--help') { console.log(USAGE); return; }
   if (command === 'soak-report') return soakReportCommand(extra);
+  if (command === 'shadow-report') { shadowReportCommand(extra); return; }
+  if (command === 'shadow-check') { await shadowCheckCommand(extra); return; }
   if (!['run', 'watch', 'guard', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
     throw new Error(USAGE);
   const isGuard = command === 'guard' || command === 'testnet-guard';

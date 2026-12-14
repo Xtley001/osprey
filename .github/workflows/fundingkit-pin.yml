@@ -35,6 +35,10 @@ jobs:
         env:
           OSPREY_FUNDINGKIT_WASM: ${{ runner.temp }}/fundingkit-wasm/fundingkit_wasm.js
         run: npx vitest run shadow
+      - name: Shadow gate on the recorded scenarios, fresh build
+        env:
+          OSPREY_FUNDINGKIT_WASM: ${{ runner.temp }}/fundingkit-wasm/fundingkit_wasm.js
+        run: npm run shadow:check --workspace=packages/server
       - name: Report byte differences (informational; toolchains differ)
         run: |
           jq -r '.files | to_entries[] | "\(.value)  \(.key)"' packages/engine/vendor/fundingkit-wasm/PIN.json > expected.sha
