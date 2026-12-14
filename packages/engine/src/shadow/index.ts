@@ -14,6 +14,8 @@ import { JsonlSink, MemorySink, type ShadowLine, type ShadowSink } from './recor
 export * from './compare';
 export * from './record';
 export * from './units';
+export * from './explain';
+export * from './report';
 export { shadowCycle, type ShadowCycleInput, type ShadowFees, type ShadowPerp } from './decisions';
 export { loadFundingkit, resetFundingkitLoader, FUNDINGKIT_WASM_DIR, type FkApi } from './fundingkit';
 

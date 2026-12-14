@@ -19,6 +19,25 @@ import {
   HyperliquidExchange, resetHyperliquidClient, type ExecOptions,
 } from '../src';
 import { standardVenue, checkInvariants, formatViolations, type FakeHyperliquid, type FakeFault } from '../src/testing';
+import { DEFAULT_HARVEST_CONFIG } from '../src';
+import { buildReport, loadFundingkit, shadowCycle, type ShadowLine } from '../src/shadow';
+
+// Shadow (L8.4): every maintenance cycle's margin guard, computed with fundingkit beside Osprey.
+const fk = loadFundingkit()!;
+const shadowLines: ShadowLine[] = [];
+function shadowMarginGuard(venue: FakeHyperliquid, m: { accountValue: number; maintenanceMargin: number }, reduction: number) {
+  const perps = [...venue.perpPositions].map(([name, p]) => ({ name, szi: p.szi, mark: venue.perp(name).mark, maxLeverage: venue.perp(name).maxLeverage }));
+  const lines = shadowCycle(fk, { now: 0, mode: 'testnet', rates: [], positions: [], config: { ...DEFAULT_HARVEST_CONFIG },
+    regime: { prevAvg: 0, label: 'NEUTRAL', trend: 'stable', marketAvgRate: 0 }, equity: 1, peak: 1,
+    marginBuffer: m.accountValue > 0 ? 100 * (1 - m.maintenanceMargin / m.accountValue) : 0,
+    margin: { ...m, perps }, reduction, fees: { perpTaker: 0.00045, spotTaker: 0.0007 }, roundTripFees: 0.0023,
+    rateEma: {}, canEnter: [], cooldownUntil: {}, actions: [] });
+  // Keep only the margin guard: the other decisions have no inputs in this model.
+  for (const l of lines) {
+    if (l.decision === 'margin.guard') shadowLines.push(l);
+    else if (l.decision === 'cycle.summary') shadowLines.push({ ...l, counts: { 'margin.guard': l.counts['margin.guard'] } });
+  }
+}
 
 const COINS = ['ETH', 'BTC', 'PURR'] as const;
 type Coin = typeof COINS[number];
@@ -56,7 +75,11 @@ class Runner {
     }
     // Venue errors skip that step; the next cycle retries (as harvestStore does).
     let f = 0;
-    try { f = marginReductionFraction(await this.ex.marginState()); } catch { /* retry next cycle */ }
+    try {
+      const m = await this.ex.marginState();
+      f = marginReductionFraction(m);
+      shadowMarginGuard(this.venue, m, f);
+    } catch { /* retry next cycle */ }
     for (const [c, q] of [...this.held]) {
       try {
         const r = f > 0
@@ -170,5 +193,9 @@ describe('model-based soak', () => {
       { numRuns: 160 },
     );
     expect(total).toBeGreaterThanOrEqual(5_000);
+    // fundingkit's maintenance margin and the reduction rule on it agree with the venue on every cycle.
+    const report = buildReport(shadowLines, []);
+    expect(report.decisions['margin.guard'].compared).toBeGreaterThanOrEqual(5_000);
+    expect(report.totals.compared).toBe(report.totals.matched);
   }, 300_000);
 });
