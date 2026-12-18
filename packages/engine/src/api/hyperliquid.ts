@@ -352,7 +352,7 @@ export async function fetchAccountState(
       data.crossMarginSummary?.accountValue ??
       '0'
     );
-    // CALC_AUDIT.md §6.3 — marginBuffer = (accountValue - totalMarginUsed) / accountValue × 100
+    // marginBuffer = (accountValue - totalMarginUsed) / accountValue × 100
     const marginUsed = parseFloat(data.marginSummary?.totalMarginUsed ?? '0');
     const marginBuffer = balance > 0
       ? Math.max(0, ((balance - marginUsed) / balance) * 100)
@@ -462,7 +462,7 @@ export async function scheduleCancel(params: { time: number; signer: import('eth
 
 export type OrderTif = 'Ioc' | 'Gtc' | 'Alo';
 
-// Phase 1.3 — signer is now passed in, not constructed here.
+// The caller supplies the signer.
 // The call site (harvestStore) builds the Signer via buildSigner() and
 // passes it directly, so placeMarketOrder has no dependency on BrowserProvider
 // or raw private keys.  This also makes unit tests trivially mockable.
@@ -556,7 +556,6 @@ export async function placeMarketOrder(params: OrderParams): Promise<OrderResult
 }
 
 // ── cancelOrder ───────────────────────────────────────────────────────────────
-// Phase 1.4 / O-04
 // See: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint
 // Checked: 2026-06-15. Cancel action schema: { type: 'cancel', cancels: [{ a, o }] }
 // where a = assetIndex (same perp index as placeMarketOrder), o = orderId number.
@@ -594,7 +593,6 @@ export async function cancelOrder(params: {
 
 
 // ── fetchOpenOrders ───────────────────────────────────────────────────────────
-// Phase 2.1
 // See: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
 // Checked: 2026-06-15. Info request: { type: 'openOrders', user: address }
 // Returns an array of resting order objects; empty array when no open orders.

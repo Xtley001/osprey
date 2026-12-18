@@ -13,10 +13,6 @@ export class ErrorBoundary extends React.Component<Props, State> {
     return { hasError: true, error };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[Osprey] Uncaught error:', error, info);
-  }
-
   render() {
     if (this.state.hasError) {
       return (

@@ -3,7 +3,6 @@ import React, { useState, useEffect } from 'react';
 /**
  * NextFundingCountdown — countdown to the next HL funding settlement.
  * HL pays funding at the top of every hour.
- * LiveClock removed in Phase 1 (wall clock — useless in a trading system).
  */
 export const NextFundingCountdown: React.FC<{ style?: React.CSSProperties }> = ({ style }) => {
   const [msLeft, setMsLeft] = useState(0);

@@ -15,10 +15,8 @@ import {
   type FundingRate,
 } from '@osprey/engine';
 import { Sparkline } from '../components/shared/Sparkline';
-import { useBreakpoint } from '../hooks/useBreakpoint';
 import { PageHeader, Segmented, SkeletonRows, ErrorBanner } from '../components/ui';
 
-// Pre-launch removed from filter tabs (Phase 1)
 const CATEGORIES: Category[] = ['All', 'Crypto', 'HIP-3'];
 
 type SortDir = 'desc' | 'asc';
@@ -57,7 +55,6 @@ const ColHeader: React.FC<{
 
 const Scanner: React.FC = () => {
   const navigate    = useNavigate();
-  const { isMobile } = useBreakpoint();
   const filter      = useScannerStore(s => s.filter);
   const sortBy      = useScannerStore(s => s.sortBy);
   const isLoading   = useScannerStore(s => s.isLoading);

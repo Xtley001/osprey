@@ -3,7 +3,7 @@
  * Hooks into the rate poll cycle: every time scanner gets new data,
  * triggers a harvest cycle. Renders nothing — pure side-effect service component.
  *
- * Demo simulation removed (Phase 1). Live funding comes from HL API cumFunding.sinceOpen.
+ * Live funding comes from HL API cumFunding.sinceOpen.
  */
 import React, { useEffect, useRef } from 'react';
 import { useHarvestStore } from '../store/harvestStore';

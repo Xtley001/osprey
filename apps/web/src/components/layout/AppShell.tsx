@@ -3,7 +3,7 @@ import { Outlet, NavLink } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import TopBar from './TopBar';
 import { NAV_ITEMS } from './nav';
-import { ToastContainer } from '../shared/Toast';
+import { ToastContainer } from '../shared/ToastContainer';
 import { usePWA } from '../../hooks/usePWA';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { toast } from '../shared/Toast';
@@ -54,7 +54,7 @@ const AppShell: React.FC = () => {
     try { localStorage.setItem(INSTALL_DISMISS_KEY, '1'); } catch { /* ignore */ }
   };
 
-  // Phase 5.2: reconcile persisted positions with live HL state on startup
+  // reconcile persisted positions with live HL state on startup
   useStartupReconciliation();
 
   // Non-blocking "new version" prompt instead of an automatic mid-session reload

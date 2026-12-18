@@ -17,6 +17,7 @@ import { useHarvestStore, HARVEST_EXEC_OPTIONS } from '../src/store/harvestStore
 import { useAppStore } from '../src/store/appStore';
 import { usePositionStore } from '../src/store/positionStore';
 import { useScannerStore } from '../src/store/scannerStore';
+import { toast } from '../src/components/shared/Toast';
 import { reconcileWithVenue } from '../src/hooks/useStartupReconciliation';
 
 vi.mock('../src/components/shared/Toast', () => ({
@@ -118,6 +119,16 @@ function hedgedOrFlatAndTracked() {
 
 beforeEach(async () => { await boot(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('warns and leaves local positions untouched when startup account data is unavailable', async () => {
+  seedPurr();
+  const positions = usePositionStore.getState().positions;
+  vi.spyOn(engine, 'fetchAccountState').mockResolvedValueOnce(null);
+  vi.mocked(toast.error).mockClear();
+  await reconcileWithVenue(signer.address);
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Could not verify positions'));
+  expect(usePositionStore.getState().positions).toBe(positions);
+});
 
 describe.each<Op>(['enter', 'exit', 'rotate'])('crash during %s', (op) => {
   it('control: without a crash the operation completes cleanly', async () => {
