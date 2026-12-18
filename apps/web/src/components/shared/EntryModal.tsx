@@ -29,16 +29,16 @@ export const EntryModal: React.FC<EntryModalProps> = ({ pair, onClose }) => {
   const capital    = Math.max(1, Math.floor((maxCapital * sizePct) / 100));
   const notional   = capital / 2; // each leg (perp notional = capital/2)
 
-  // CALC_AUDIT.md §2.1 — entry fees: maker on both legs
+  // entry fees: maker on both legs
   const perpEntryFee   = notional * fees.perpMaker;
   const spotEntryFee   = notional * fees.spotMaker;
   const entryFee       = perpEntryFee + spotEntryFee;
 
-  // CALC_AUDIT.md §2.2 — exit fees: taker on both legs (for break-even calculation)
+  // Assume taker fees for both exit legs in the round-trip estimate.
   const totalRoundTripFees = entryFee + notional * (fees.perpTaker + fees.spotTaker);
   void totalRoundTripFees; // documented for reference; break-even uses entryFee only for display
 
-  // CALC_AUDIT.md §1.1 — hourly income on perp notional only
+  // hourly income on perp notional only
   const hourlyIncome  = notional * pair.currentRate;
   const breakEvenHrs  = entryFee / Math.max(hourlyIncome, 0.000001);
   const dailyIncome   = hourlyIncome * 24;
@@ -56,7 +56,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({ pair, onClose }) => {
 
       toast.info(`Submitting order to Hyperliquid…`);
 
-      // Phase 1.3: build signer from registry or browser provider
+      // build signer from registry or browser provider
       let signer: import('ethers').Signer;
       try {
         signer = getSignerFn

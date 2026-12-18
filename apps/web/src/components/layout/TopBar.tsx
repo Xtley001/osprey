@@ -9,7 +9,7 @@ import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { ENABLE_TESTNET } from '@osprey/engine';
 import { connectBrowserWallet } from '../../api/connect';
 
-// Phase 0.3 / P0-11: surface active network so user always knows testnet vs mainnet.
+// surface active network so user always knows testnet vs mainnet.
 const NetworkBadge: React.FC = () => (
   ENABLE_TESTNET ? (
     <span style={{

@@ -120,7 +120,7 @@ Registered verdicts (`packages/engine/src/shadow/explain.ts`, each tested agains
 
 | id | Category | Verdict |
 |---|---|---|
-| `paper-initial-margin-buffer` | formula | **Osprey is wrong (PLAN A.2 P1-12).** Paper measures the entry buffer against initial margin; testnet and live use maintenance. The `it.fails` test is in `packages/server/test/knownBugs.shadow.test.ts`. Paper only, so live trading is not affected. |
+| `paper-initial-margin-buffer` | formula | Historical P1-12 records only. Paper now uses maintenance margin like testnet and live. New records declare `bufferBasis`, so a regression fails the shadow check. |
 | `breakeven-nothing-to-pay-back` | formula | **Convention.** With cost ≤ 0, fundingkit returns 0 hours because there is nothing to pay back. With rate ≤ 0, Osprey returns ∞ because there is no income. No decision uses the value in that case. |
 | `regime-empty-market` | formula | **Convention.** With no main-dex market data, Osprey reports NEUTRAL. fundingkit classifies an average of 0 as COLD. Keep the Osprey guard at switch-over. |
 | `ema-history-gaps` | data/timing | fundingkit's EMA needs contiguous hourly observations, as its docs state. Osprey decays the weight over a gap. At switch-over, fill or split gaps before calling fundingkit. |
@@ -135,6 +135,18 @@ A UTC day is **clean** when its report says CLEAN:
 - The vendored fundingkit pin (`PIN.json`) did not change during the day. A new pin restarts the count.
 
 The switch-over needs **7 consecutive clean days**.
+
+## Check the last seven complete UTC days
+
+Run the following command after the daily report on the host that stores the shadow data. Use the shadow directory containing the `reports` subdirectory.
+
+```sh
+npm run osprey -- shadow-week --dir /data/shadow
+```
+
+With no directory argument the command uses the same location as `shadow-report`. It reads the seven daily JSON reports ending yesterday UTC. Each day needs at least 2,592 cycles, at least one comparison, and zero unexplained or unit/interval differences. Missing, misdated and unreadable reports break the streak. Exit status 1 means the window is incomplete or failed. A scheduler can use this status to alert the operator.
+
+Keep each candidate's reports in a separate directory. The command checks the daily evidence and cannot verify which build produced it. It never starts a runner or enables trading.
 
 ## What to do on an UNEXPLAINED difference
 

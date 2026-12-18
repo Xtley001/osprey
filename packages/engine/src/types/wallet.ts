@@ -1,5 +1,5 @@
 /**
- * Phase 1 / N-NEW-01: wallet.ts is now a thin re-export of the canonical
+ * wallet.ts is now a thin re-export of the canonical
  * WalletState from account.ts. The duplicate shape that used to live here
  * (missing `network`, `agentAddress`) has been removed.
  * Import WalletState from '../types/account' everywhere.

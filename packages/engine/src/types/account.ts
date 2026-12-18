@@ -1,6 +1,6 @@
 export type AccountMode = 'live';
 
-// N-NEW-01 / Phase 1: single canonical WalletState.
+// Canonical wallet state.
 // The TWO prior duplicate shapes (src/types/wallet.ts and src/types/portfolio.ts)
 // are collapsed here. All store consumers import from this file only.
 export type ConnectMethod = 'injected' | 'walletconnect' | 'agentKey' | 'none';
