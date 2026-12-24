@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the previous UTC day of Osprey shadow records %i
+
+[Service]
+Type=oneshot
+User=osprey-shadow
+WorkingDirectory=/opt/osprey/%i
+StateDirectory=osprey-shadow/%i
+ExecStart=/usr/bin/node packages/server/bin/osprey.mjs shadow-report --dir /var/lib/osprey-shadow/%i/shadow
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
