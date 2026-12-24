@@ -26,6 +26,12 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Test shadow monitoring and weekly evidence
+        run: node --test tools/venue-week.test.mjs tools/shadow-health.test.mjs
+
+      - name: Validate shadow service and timer definitions
+        run: systemd-analyze verify --man=no ops/shadow/*.service ops/shadow/*.timer
+
       - name: Production build
         run: npm run build
       - name: Smoke test runner image
