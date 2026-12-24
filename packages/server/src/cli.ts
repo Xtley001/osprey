@@ -13,7 +13,7 @@ import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './run
 import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue, type Caps } from './live.js';
 import { checkSoakReport, confirmationPhrase, liveCapFromEnv, liveCaps, typedConfirmation } from './liveGate.js';
 import { formatSoakReport, soakReport } from './soak.js';
-import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
+import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, requireApprovedAgent, verificationGap } from './verifyTestnet.js';
 
 const USAGE = 'Usage: osprey run | watch | guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE] | ' +
   'shadow | shadow-report [--date D | --from D --to D] [--dir DIR] [--out FILE] | shadow-week [--dir DIR] | shadow-check [--out FILE]';
@@ -130,9 +130,17 @@ export async function main(args: string[]) {
   const webhook = process.env.OSPREY_WEBHOOK_URL ? new URL(process.env.OSPREY_WEBHOOK_URL) : null;
   const path = resolve(process.env.OSPREY_STATE ?? `.osprey/${mode}.sqlite`);
   if (isGuard && !existsSync(path)) throw new Error(`Start the ${mode} runner first`);
-  const guard = isGuard
-    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY, process.env.OSPREY_ACCOUNT_ADDRESS, mode as 'testnet' | 'live') : null;
-  if (guard) delete process.env.OSPREY_AGENT_PRIVATE_KEY;
+  let guard = null;
+  let venue: LiveVenue | undefined;
+  if (isGuard) {
+    const key = process.env.OSPREY_AGENT_PRIVATE_KEY;
+    delete process.env.OSPREY_AGENT_PRIVATE_KEY;
+    guard = await (await import('./testnetGuard.js')).testnetGuard(key, process.env.OSPREY_ACCOUNT_ADDRESS, mode as 'testnet' | 'live');
+  } else if (mode === 'live') {
+    const { account, signer, agent } = await venueCredentials();
+    await requireApprovedAgent(account, agent);
+    venue = liveVenue(account, signer, caps);
+  }
   const hours = Number(process.env.OSPREY_OUTAGE_HOURS ?? 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > 360) throw new Error('OSPREY_OUTAGE_HOURS must be 1..360');
   mkdirSync(dirname(path), { recursive: true });
@@ -150,15 +158,11 @@ export async function main(args: string[]) {
     return;
   }
   // Venue-backed: refuse to start until the venue facts are verified for this account.
-  let venue: LiveVenue | undefined;
   if (mode === 'testnet' && !isGuard) {
     const { account, signer } = await venueCredentials();
     const gap = verificationGap(runner.verifications(VERIFY_NETWORK), account);
     if (gap) { runner.db.close(); throw new Error('Testnet runner refused: ' + gap); }
     venue = liveVenue(account, signer);
-  } else if (mode === 'live' && !isGuard) {
-    const { account, signer } = await venueCredentials();
-    venue = liveVenue(account, signer, caps);
   }
   const outage = new OutageCache(hours);
   let watching: Promise<void> | undefined;

@@ -1,9 +1,10 @@
 /**
  * The live-mode gate. Mainnet endpoints (no testnet flag in this file); no
- * test here reaches the network or builds an order path: every refusal
- * happens before credentials are read.
+ * test here reaches the network. Agent checks use a local fake venue.
  */
 import { PassThrough } from 'node:stream';
+import { Wallet } from 'ethers';
+import { FakeHyperliquid, standardVenueConfig } from '@osprey/engine/src/testing';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,7 +93,7 @@ describe('typed confirmation', () => {
 
 describe('osprey run in live mode', () => {
   const saved = { ...process.env };
-  afterEach(() => { process.env = { ...saved }; vi.restoreAllMocks(); });
+  afterEach(() => { process.env = { ...saved }; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   const env = (extra: Record<string, string>) => {
     process.env = { ...saved, OSPREY_MODE: 'live', OSPREY_STATE: join(mkdtempSync(join(tmpdir(), 'osprey-live-')), 'live.sqlite'),
       OSPREY_CAP_POSITION_USD: '100', OSPREY_CAP_TOTAL_USD: '200', OSPREY_CAP_ORDERS_PER_MINUTE: '10', ...extra };
@@ -114,6 +115,23 @@ describe('osprey run in live mode', () => {
     writeFileSync(good, JSON.stringify(passingReport({ generatedAt: Date.now() })));
     env({ OSPREY_LIVE_CAP_USD: '200', OSPREY_SOAK_REPORT: good });
     await expect(main(['run'])).rejects.toThrow('not confirmed');          // test stdin is not a terminal
+  });
+
+  it.each(['account', 'unapproved', 'expired'])('refuses an %s key before starting the watchdog', async kind => {
+    const wallet = Wallet.createRandom();
+    const account = kind === 'account' ? wallet.address.toLowerCase() : Wallet.createRandom().address;
+    const agents = kind === 'unapproved' ? [] : [{ address: wallet.address, validUntil: kind === 'expired' ? 1 : Date.now() + HOUR }];
+    const venue = new FakeHyperliquid(standardVenueConfig({ agents }));
+    const request = vi.fn(venue.fetch);
+    vi.stubGlobal('fetch', request);
+    const report = join(mkdtempSync(join(tmpdir(), 'osprey-agent-')), 'report.json');
+    writeFileSync(report, JSON.stringify(passingReport({ generatedAt: Date.now() })));
+    env({ OSPREY_LIVE_CAP_USD: '200', OSPREY_SOAK_REPORT: report,
+      OSPREY_ACCOUNT_ADDRESS: account, OSPREY_AGENT_PRIVATE_KEY: wallet.privateKey });
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(() => { throw new Error('watchdog started'); });
+    await expect(main(['watch'])).rejects.toThrow(kind === 'account' ? 'account key' : 'not approved');
+    expect('OSPREY_AGENT_PRIVATE_KEY' in process.env).toBe(false);
+    if (kind === 'account') expect(request).not.toHaveBeenCalled();
   });
 
   it('refuses testnet tools in live mode', async () => {
