@@ -30,7 +30,13 @@ jobs:
         run: node --test tools/venue-week.test.mjs tools/shadow-health.test.mjs
 
       - name: Validate shadow service and timer definitions
-        run: systemd-analyze verify --man=no ops/shadow/*.service ops/shadow/*.timer
+        run: |
+          # Match the documented host path on the ephemeral runner. setup-node uses the tool cache.
+          if [ ! -e /usr/bin/node ]; then
+            sudo ln -s "$(command -v node)" /usr/bin/node
+          fi
+          /usr/bin/node --version
+          systemd-analyze verify --man=no ops/shadow/*.service ops/shadow/*.timer
 
       - name: Production build
         run: npm run build
