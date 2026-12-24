@@ -35,7 +35,5 @@ export interface PairSummary {
   tier:          'sub' | 'core' | 'elevated' | 'hot';
 }
 
-// Phase 1 / N-NEW-01: WalletType removed — was a third, incompatible wallet
-// shape. Use canonical WalletState from '../types/account' everywhere.
-// Kept as a type alias here for any legacy reference; remove on next cleanup.
+// Legacy alias for the shared wallet state.
 export type { WalletState as WalletType } from './account';

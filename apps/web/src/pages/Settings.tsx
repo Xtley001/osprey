@@ -305,7 +305,7 @@ const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* ── Risk Limits (Phase 3) ─────────────────────────────────────────────── */}
+      {/* ── Risk Limits ─────────────────────────────────────────────── */}
       <div className="glass-card" style={{ padding: 'var(--sp-5)', marginBottom: 'var(--sp-4)' }}>
         <p style={{ fontWeight: 600, fontSize: 14, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
           <Shield size={15} color="var(--accent-red)" /> Risk Limits
@@ -334,7 +334,7 @@ const Settings: React.FC = () => {
         />
       </div>
 
-      {/* ── Notifications (Phase 3) ───────────────────────────────────────────── */}
+      {/* ── Notifications ───────────────────────────────────────────── */}
       <div className="glass-card" style={{ padding: 'var(--sp-5)', marginBottom: 'var(--sp-4)' }}>
         <p style={{ fontWeight: 600, fontSize: 14, marginBottom: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 8 }}>
           <Bell size={15} color="var(--hl-teal)" /> Notifications
@@ -383,7 +383,7 @@ const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* ── Data Export (Phase 3) ─────────────────────────────────────────────── */}
+      {/* ── Data Export ─────────────────────────────────────────────── */}
       <div className="glass-card" style={{ padding: 'var(--sp-5)', marginBottom: 'var(--sp-4)' }}>
         <p style={{ fontWeight: 600, fontSize: 14, marginBottom: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 8 }}>
           <Download size={15} color="var(--text-secondary)" /> Data Export

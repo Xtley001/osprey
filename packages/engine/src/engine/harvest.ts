@@ -30,18 +30,14 @@ export interface HarvestDecision {
 // Legacy alias
 export type AutoTraderDecision = HarvestDecision;
 
-const _historyCache: Map<string, FundingEvent[]> = new Map();
-
-export function setHistoryCache(symbol: string, history: FundingEvent[]) {
-  _historyCache.set(symbol, history);
-}
-
 /**
  * State the strategy needs across cycles. The caller owns and persists it
  * (the headless runner keeps it in its SQLite state) so a restart neither
  * forgets a cool-down nor resets the rate EMA.
  */
 export interface HarvestContext {
+  /** Settled observations supplied by this caller, used for signals and as an EMA fallback. */
+  history?: ReadonlyMap<string, FundingEvent[]>;
   /** Clock for cool-downs. Default Date.now(). */
   now?:           number;
   /** Per-symbol EMA of the hourly rate (see updateRateEma). */
@@ -142,7 +138,10 @@ export function runHarvestCycle(
   // Without a tracked EMA, fall back to settled history, then to the live rate
   // (which makes the soft exit act on one print, the old behaviour).
   const emaOf = (symbol: string, rate: number) =>
-    context.rateEma?.[symbol] ?? emaFromHistory(_historyCache.get(symbol) ?? [], spanHours) ?? rate;
+    context.rateEma?.[symbol] ?? emaFromHistory(context.history?.get(symbol) ?? [], spanHours) ?? rate;
+  const signalFor = (pair: FundingRate) => computeSignal(
+    pair.currentRate, context.history?.get(pair.symbol) ?? [], config.entryThreshold, config.exitThreshold,
+  );
   const entryAllowed = (symbol: string) => canEnter(symbol) && !coolingDown(symbol);
 
   const log: LogFn = (type, symbol, message, rate, pnl) => {
@@ -167,7 +166,7 @@ export function runHarvestCycle(
 
   // ── 5. Rotations — allowed even when circuit is tripped ─────────────────────
   if (config.rotationEnabled) {
-    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0, entryAllowed);
+    checkRotations(positions, pairs, config, actions, log, roundTripFees ?? 0, entryAllowed, signalFor);
   }
 
   // ── 6. New entries — blocked when circuit is tripped ────────────────────────
@@ -175,7 +174,7 @@ export function runHarvestCycle(
   const slotsAvailable = config.maxPositions - positions.length;
 
   if (!circuitTripped && slotsAvailable > 0) {
-    checkEntries(pairs.filter(p => entryAllowed(p.symbol)), activeSymbols, slotsAvailable, config, actions, log, accountMarginBuffer);
+    checkEntries(pairs.filter(p => entryAllowed(p.symbol)), activeSymbols, slotsAvailable, config, actions, log, signalFor, accountMarginBuffer);
   } else if (circuitTripped) {
     log('INFO', '', `Circuit breaker active — entries blocked. Drawdown exceeds ${config.maxDrawdownPct}% from peak.`);
   } else {
@@ -325,11 +324,12 @@ function checkRotations(
   log:           LogFn,
   roundTripFees: number,   // full round-trip fee fraction (all four legs)
   canEnter:      (symbol: string) => boolean,
+  signalFor:     (pair: FundingRate) => ReturnType<typeof computeSignal>,
 ) {
   // A rotation target must pass exactly the filter a new entry passes.
   const heldSymbols = new Set(positions.map(p => p.symbol));
   const bestPair = entryCandidates(pairs.filter(p => canEnter(p.symbol)), heldSymbols, config)
-    .find(p => entrySignal(p, config).label === 'ENTER');
+    .find(p => signalFor(p).label === 'ENTER');
 
   if (!bestPair) return;
 
@@ -373,9 +373,10 @@ function checkEntries(
   config:              HarvestConfig,
   actions:             HarvestAction[],
   log:                 LogFn,
+  signalFor:           (pair: FundingRate) => ReturnType<typeof computeSignal>,
   accountMarginBuffer?: number,
 ) {
-  // Liquidation buffer pre-check — see CALC_AUDIT.md §6.3
+  // Liquidation buffer pre-check
   if (config.liquidationBufferPct > 0 && accountMarginBuffer !== undefined && accountMarginBuffer < config.liquidationBufferPct) {
     log('INFO', '', `Entries paused — margin buffer ${accountMarginBuffer.toFixed(1)}% below ${config.liquidationBufferPct}% minimum.`);
     return;
@@ -387,7 +388,7 @@ function checkEntries(
   for (const pair of candidates) {
     if (entered >= slotsAvailable) break;
 
-    const signal = entrySignal(pair, config);
+    const signal = signalFor(pair);
 
     if (signal.label === 'ENTER') {
       const tierLabel =
@@ -420,8 +421,4 @@ function entryCandidates(pairs: FundingRate[], held: Set<string>, config: Harves
       p.currentRate >= 0
     )
     .sort((a, b) => b.currentRate - a.currentRate);
-}
-
-function entrySignal(pair: FundingRate, config: HarvestConfig) {
-  return computeSignal(pair.currentRate, _historyCache.get(pair.symbol) ?? [], config.entryThreshold, config.exitThreshold);
 }

@@ -1,38 +1,5 @@
-import React, { useEffect } from 'react';
-import { create } from 'zustand';
-
-type ToastType = 'success' | 'error' | 'warning' | 'info';
-
-interface ToastItem {
-  id: number;
-  message: string;
-  type: ToastType;
-}
-
-interface ToastStore {
-  toasts: ToastItem[];
-  add: (message: string, type?: ToastType) => void;
-  remove: (id: number) => void;
-}
-
-let toastId = 0;
-
-export const useToastStore = create<ToastStore>((set) => ({
-  toasts: [],
-  add: (message, type = 'success') => {
-    const id = ++toastId;
-    set(s => ({ toasts: [...s.toasts, { id, message, type }] }));
-    setTimeout(() => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })), 3500);
-  },
-  remove: (id) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),
-}));
-
-export const toast = {
-  success: (msg: string) => useToastStore.getState().add(msg, 'success'),
-  error:   (msg: string) => useToastStore.getState().add(msg, 'error'),
-  warning: (msg: string) => useToastStore.getState().add(msg, 'warning'),
-  info:    (msg: string) => useToastStore.getState().add(msg, 'info'),
-};
+import React from 'react';
+import { useToastStore, type ToastType } from './Toast';
 
 const COLORS: Record<ToastType, { bg: string; border: string; color: string; icon: string }> = {
   success: { bg: 'rgba(0,212,160,0.12)',  border: 'rgba(0,212,160,0.3)',   color: '#00d4a0', icon: '✓' },

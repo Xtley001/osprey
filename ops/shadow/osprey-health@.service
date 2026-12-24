@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Osprey log freshness and daily data quality %i
+
+[Service]
+Type=oneshot
+User=osprey-shadow
+WorkingDirectory=/opt/osprey/%i
+ExecStart=/usr/bin/node tools/shadow-health.mjs /var/lib/osprey-shadow/%i/shadow
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

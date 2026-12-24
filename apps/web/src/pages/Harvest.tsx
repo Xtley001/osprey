@@ -21,14 +21,13 @@ import { Stat } from '../components/ui';
 const ConfigRow: React.FC<{
   label: string;
   value: number;
-  display?: string;
   inputDisplay?: number;
   inputUnit?: string;
   min: number; max: number; step: number;
   inputMin?: number; inputMax?: number; inputStep?: number;
   scale?: number;
   onChange: (v: number) => void;
-}> = ({ label, value, display, inputDisplay, inputUnit, min, max, step, inputMin, inputMax, inputStep, scale = 1, onChange }) => {
+}> = ({ label, value, inputDisplay, inputUnit, min, max, step, inputMin, inputMax, inputStep, scale = 1, onChange }) => {
   const rawInput = inputDisplay !== undefined ? inputDisplay : value * (scale !== 1 ? scale : 1);
   const iMin = inputMin ?? min * (scale !== 1 ? scale : 1);
   const iMax = inputMax ?? max * (scale !== 1 ? scale : 1);
@@ -503,7 +502,7 @@ const Harvest: React.FC = () => {
         </div>
       )}
 
-      {/* Status bar (Phase 2) */}
+      {/* Status bar */}
       <HarvestStatusBar />
 
       {/* Two-column layout */}

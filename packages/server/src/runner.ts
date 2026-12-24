@@ -388,7 +388,8 @@ export class Runner {
     memory.prevAvg = detected.nextPrevAvg;
     memory.regime = { label: detected.regime.label, since: detected.since };
     memory.cooldownUntil = applyCooldowns(memory.cooldownUntil, [], state.config, now);
-    const marginBuffer = margin > 0 ? 100 * (1 - venue.marginUsed() / margin) : 0;
+    const maintenanceMargin = venue.maintenanceMargin();
+    const marginBuffer = margin > 0 ? 100 * (1 - maintenanceMargin / margin) : 0;
     const roundTripFees = 2 * (venue.fees.perpTaker + venue.fees.spotTaker);
     const canEnter = (coin: string) => tradable.has(coin) && Object.hasOwn(outageMoves, coin);
     const { actions } = runHarvestCycle(rates, state.positions, detected.regime,
@@ -398,7 +399,7 @@ export class Runner {
     const shadowIn = this.shadow && shadowInput(() => ({ now, mode: state.mode, rates, positions: state.positions,
       config: state.config, regime: { prevAvg, label: detected.regime.label, trend: detected.regime.trend,
         marketAvgRate: detected.regime.marketAvgRate }, equity: state.equity, peak: state.peak, marginBuffer,
-      margin: { accountValue: margin, maintenanceMargin: venue.maintenanceMargin(), marginUsed: venue.marginUsed(),
+      margin: { accountValue: margin, maintenanceMargin, marginUsed: venue.marginUsed(),
         perps: [...venue.perpPositions].map(([name, p]) => ({ name, szi: p.szi, mark: venue.perp(name).mark,
           maxLeverage: venue.perp(name).maxLeverage })) },
       reduction, fees: { ...venue.fees }, roundTripFees, rateEma: memory.rateEma,
