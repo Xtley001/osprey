@@ -220,6 +220,20 @@ describe('shouldRotate — roundTripFees signature', () => {
 
 // ─── runHarvestCycle ───────────────────────────────────────────────────────────
 
+describe('caller-owned funding history', () => {
+  it('keeps the exit EMA isolated between callers trading the same symbol', () => {
+    const pairs = [makePair({ currentRate: 0.0001 })];
+    const positions = [makePosition()];
+    const history = new Map([['BTC', makeHistory(0.001).map(e => ({ ...e, symbol: 'BTC' }))]]);
+    const cycle = (context: Parameters<typeof runHarvestCycle>[9]) =>
+      runHarvestCycle(pairs, positions, HOT_REGIME, DEFAULT_CONFIG, 0, 0, 100, 0, undefined, context)
+        .actions.some(a => a.type === 'EXIT');
+    expect(cycle({ history })).toBe(false);
+    expect(cycle({})).toBe(true);
+    expect(cycle({ history, rateEma: { BTC: 0.0001 } })).toBe(true);
+  });
+});
+
 describe('runHarvestCycle — regime gate', () => {
   it('produces no ENTER actions in COLD regime when regimeGate is on', () => {
     const pairs = [makePair({ currentRate: 0.001, openInterest: 5_000_000 })];

@@ -30,7 +30,7 @@ export interface HarvestConfig {
   // Hedging mode
   hedgeMode: 'hl_spot' | 'external_spot' | 'perp_only';
 
-  // Risk controls (Phase 2)
+  // Risk controls
   maxDrawdownPct:       number;   // portfolio circuit breaker (0 = disabled)
   maxPairLossPct:       number;   // per-pair unrealized loss trigger (0 = disabled)
   liquidationBufferPct: number;   // min margin % before pausing entries (0 = disabled)
@@ -75,7 +75,7 @@ export type HarvestEventType =
   | 'EXIT_PERP'  | 'EXIT_SPOT'  | 'EXIT_COMPLETE'  | 'EXIT_FAILED'
   | 'REBALANCE' | 'FUNDING_ACCRUED' | 'REGIME_CHANGE'
   | 'SKIP' | 'ERROR' | 'INFO' | 'ENTRY' | 'EXIT' | 'ROTATE'
-  | 'ROTATE_FAILED';  // Phase 3.3 / R8
+  | 'ROTATE_FAILED';
 
 export interface HarvestLogEntry {
   id:        number;

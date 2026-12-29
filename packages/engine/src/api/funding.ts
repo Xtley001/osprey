@@ -4,7 +4,7 @@
  * clearinghouseState reports `cumFunding.{allTime,sinceOpen,sinceChange}` per
  * position. Third-party docs describe positive values as funding PAID by the
  * account. Osprey previously stored sinceOpen directly as funding EARNED, which
- * is sign-flipped if that is right (P0-11).
+ * is sign-flipped if that is right.
  *
  * VERIFY ON TESTNET before live trading: open a small short on a coin with
  * positive funding, wait one funding hour, and check the sign of sinceOpen

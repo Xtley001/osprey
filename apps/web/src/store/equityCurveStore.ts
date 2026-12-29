@@ -1,11 +1,6 @@
 /**
- * equityCurveStore.ts — Live cumulative P&L time-series.
- * Appended on every harvest cycle completion.
- * See CALC_AUDIT.md §7 for formula details.
- *
- * Audit P0-5: persisted to localStorage (key osprey-equity-v1) so the equity
- * curve, high-water mark, and drawdown survive a reload — previously the whole
- * curve was wiped on every refresh, which is fatal for a "LIVE" P&L view.
+ * Record cumulative net P&L after each harvest cycle. Persist the curve,
+ * high-water mark and drawdown across reloads.
  */
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';

@@ -1,11 +1,11 @@
 /**
  * useWallet — unified wallet abstraction.
  *
- * Phase 1.2 / N-NEW-01: every connect/disconnect now calls
+ * every connect/disconnect now calls
  * useAppStore.getState().setWallet() so appStore.wallet is always
  * in sync with the local React state.
  *
- * Phase 1.3 / N-NEW-03: a module-level signer registry (_activeGetSigner)
+ * a module-level signer registry (_activeGetSigner)
  * is populated by loadAgentKey and cleared on disconnect.  harvestStore
  * reads this to build a Signer at cycle time without storing the raw key
  * in appStore or passing it through props.
@@ -44,7 +44,7 @@ export interface UnifiedWallet {
 
 const AGENT_KEY_STORAGE = 'osprey_agent_key_v1';
 
-// ── Module-level signer registry (Phase 1.3 / N-NEW-03) ──────────────────────
+// ── Module-level signer registry ──────────────────────
 // The raw private key stays inside the loadAgentKey closure.
 // harvestStore reads _activeGetSigner to obtain a Signer at order time.
 // Cleared on disconnect so stale signers can't fire after logout.
@@ -69,7 +69,7 @@ export function useWallet() {
   const [connecting, setConnecting]   = useState(false);
   const [error, setError]             = useState<string | null>(null);
 
-  // Sync local wallet state → appStore (Phase 1.2)
+  // Sync local wallet state → appStore
   const syncToStore = useCallback((
     address: string | null,
     connected: boolean,
@@ -175,7 +175,7 @@ export function useWallet() {
       const { ethers }  = await import('ethers');
       const agentWallet = new ethers.Wallet(privateKey);
 
-      // Phase 1.3: capture the key in closure; register in module-level registry.
+      // capture the key in closure; register in module-level registry.
       // The raw key never leaves this closure or enters appStore.
       const getSigner = async () => buildSigner({ mode: 'agentKey', privateKey });
       _activeGetSigner = getSigner;
@@ -190,7 +190,7 @@ export function useWallet() {
         getSigner,
       };
       setLocalWallet(next);
-      // Phase 1.2: sync to appStore — canTradeAutonomously now live
+      // sync to appStore — canTradeAutonomously now live
       syncToStore(agentWallet.address, true, 'agentKey', 'Agent Key (Osprey)', true, agentWallet.address);
       return agentWallet.address;
     } catch (e) {

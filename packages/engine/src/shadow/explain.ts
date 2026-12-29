@@ -48,7 +48,7 @@ export const EXPLANATIONS: Explanation[] = [
     fields: ['bufferPct', 'entriesPaused'],
     // Old = 100(1 − initial/AV) exactly; new = 100(1 − maintenance/AV), and fundingkit's
     // maintenance equals the venue's to tolerance. Nothing else may differ.
-    applies: r => r.decision === 'margin.guard' && r.inputs.mode === 'paper' && typeof r.inputs.marginUsed === 'number' &&
+    applies: r => r.decision === 'margin.guard' && r.inputs.bufferBasis === undefined && r.inputs.mode === 'paper' && typeof r.inputs.marginUsed === 'number' &&
       num(r.inputs.accountValue) > 0 && r.diff.maintenance?.equal !== false && r.diff.reduction?.equal !== false &&
       close(num(r.old.bufferPct), 100 * (1 - num(r.inputs.marginUsed) / num(r.inputs.accountValue))) &&
       close(num(r.new.bufferPct), 100 * (1 - num(r.new.maintenance) / num(r.inputs.accountValue))),

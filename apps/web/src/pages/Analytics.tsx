@@ -1,5 +1,5 @@
 /**
- * Analytics — Phase 3 live intelligence.
+ * Live strategy analytics.
  * Three sections: Strategy Health, Pair Performance, Persistence Leaders.
  * All data from live stores. No simulation.
  */
@@ -35,7 +35,7 @@ const Analytics: React.FC = () => {
   const drawdownPct    = hwm > 0 ? Math.max(0, (hwm - currentEquity) / hwm * 100) : 0;
   const winRate        = trades.length > 0 ? (trades.filter(t => t.net > 0).length / trades.length) * 100 : 0;
 
-  // Rolling 7d Sharpe — CALC_AUDIT.md §11
+  // Rolling 7d Sharpe
   const sharpe7d = useMemo(() => {
     const last7d = curve.filter(p => p.timestamp >= Date.now() - 7 * 86_400_000);
     if (last7d.length < 168) return null;

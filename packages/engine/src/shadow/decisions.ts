@@ -256,7 +256,7 @@ export function shadowCycle(fk: FkApi, input: ShadowCycleInput,
       const m = input.margin;
       const av = m.accountValue;
       const pause = (buffer: number) => config.liquidationBufferPct > 0 && buffer < config.liquidationBufferPct;
-      c.add('margin.guard', '', { accountValue: av, maintenanceMargin: m.maintenanceMargin, marginUsed: m.marginUsed ?? null,
+      c.add('margin.guard', '', { bufferBasis: 'maintenance', accountValue: av, maintenanceMargin: m.maintenanceMargin, marginUsed: m.marginUsed ?? null,
         positions: m.perps.filter(p => p.szi).length, mode: input.mode },
         { maintenance: m.maintenanceMargin, bufferPct: input.marginBuffer, reduction: input.reduction, entriesPaused: pause(input.marginBuffer) },
         () => {

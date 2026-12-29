@@ -33,11 +33,19 @@ export function checkNetwork(): CheckResult {
 }
 
 export async function checkAgent(account: string, agent: string): Promise<CheckResult> {
+  if (agent.toLowerCase() === account.toLowerCase()) {
+    return { name: 'agent', ok: false, detail: { account, agent, hint: 'Refusing the account key. Use an approved agent key.' } };
+  }
   const agents = await hlInfo<Array<{ address: string; validUntil?: number }>>({ type: 'extraAgents', user: account });
   const found = Array.isArray(agents) ? agents.find(a => a.address.toLowerCase() === agent.toLowerCase()) : undefined;
   const ok = !!found && (found.validUntil === undefined || found.validUntil > Date.now());
   return { name: 'agent', ok, detail: { account, agent, validUntil: found?.validUntil ?? null,
-    hint: ok ? undefined : 'Approve this agent key from the account on testnet (app.hyperliquid-testnet.xyz → API).' } };
+    hint: ok ? undefined : 'Approve this agent key from the trading account on the selected network.' } };
+}
+
+export async function requireApprovedAgent(account: string, agent: string) {
+  const result = await checkAgent(account, agent);
+  if (!result.ok) throw new Error(`Agent ${agent} is not approved by ${account}. ${result.detail.hint}`);
 }
 
 export async function checkHedgeAliases(client = new HyperliquidClient()): Promise<CheckResult> {

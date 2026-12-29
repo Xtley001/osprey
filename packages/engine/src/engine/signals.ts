@@ -1,6 +1,5 @@
 /**
- * Signal computation — Phase 2 aggressive entry logic.
- * WAIT gate removed per CALC_AUDIT.md §8.2 (Bug B3 fixed).
+ * Signal computation.
  * If rate >= entryThreshold, label is ENTER immediately.
  * persistenceHours is computed for display/analytics but does NOT gate entry.
  */
@@ -53,7 +52,6 @@ export function computeSignal(
   }
 
   // ENTER immediately if rate is above threshold — no confirmation window
-  // See CALC_AUDIT.md §8.2 — every hour of delay is funding not collected
   if (currentRate >= entryThreshold) {
     return {
       label: 'ENTER',

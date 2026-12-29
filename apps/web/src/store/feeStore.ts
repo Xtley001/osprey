@@ -50,7 +50,6 @@ export const useFeeStore = create<FeeStore>((set, get) => ({
     try {
       const fees = await fetchUserFees(address);
       set({ fees, loading: false, lastFetched: Date.now(), error: null });
-      console.log('[fees] Live fees fetched:', fees);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       set({
@@ -59,7 +58,6 @@ export const useFeeStore = create<FeeStore>((set, get) => ({
         // Keep whatever fees we had — fallback stays if this is first fetch
         lastFetched: Date.now() - FEE_TTL_MS + FEE_RETRY_MS,
       });
-      console.warn('[fees] Fetch failed, using fallback:', msg);
     }
   },
 

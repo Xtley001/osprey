@@ -1,13 +1,6 @@
 /**
- * positionStore — open positions + trade history.
- *
- * Phase 5 / P0-06 / ST-01/ST-02: wrapped with Zustand persist middleware
- * (localStorage, key osprey-positions-v1) so positions survive a page reload.
- *
- * Phase 4 / UPDATE.md §1: creditFunding is DEAD CODE (never called, additive
- * which compounds incorrectly vs HL's cumulative cumFunding.sinceOpen).
- * Removed per Phase 4.2 decision (a) to avoid future misuse.
- * Use updatePosition(id, { fundingEarned: <absolute value> }) everywhere.
+ * Persist open positions and trades across reloads. Hyperliquid reports
+ * cumulative funding since entry, so each update replaces the previous value.
  */
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
@@ -62,7 +55,6 @@ export const usePositionStore = create<PositionStore>()(
         }));
       },
 
-      // Phase 4.2: creditFunding removed (was additive, never called, dead code).
       // Use updatePosition(id, { fundingEarned: absoluteValue }) instead.
 
       updatePosition: (id, delta) => {

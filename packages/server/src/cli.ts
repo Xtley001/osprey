@@ -6,17 +6,17 @@ import { DEFAULT_EXEC_OPTIONS, FillRecorder, HL_IS_TESTNET, HyperliquidClient, H
   buildAgentSigner, enterPosition, exitPosition, hlInfo } from '@osprey/engine';
 import { Shadow } from '@osprey/engine/src/shadow';
 import { buildApp } from './app.js';
-import { shadowCheckCommand, shadowReportCommand, shadowRunCommand } from './shadowCli.js';
+import { shadowCheckCommand, shadowReportCommand, shadowRunCommand, shadowWeekCommand } from './shadowCli.js';
 import { marketFrame } from './paper.js';
 import { OutageCache } from './outage.js';
 import { Runner, type LiveVenue, type RunnerEvent, type RunnerMode } from './runner.js';
 import { CappedExchange, capsFromEnv, fetchVenueEvents, readVenue, type Caps } from './live.js';
 import { checkSoakReport, confirmationPhrase, liveCapFromEnv, liveCaps, typedConfirmation } from './liveGate.js';
 import { formatSoakReport, soakReport } from './soak.js';
-import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, verificationGap } from './verifyTestnet.js';
+import { VERIFY_NETWORK, checkAgent, checkCumFundingSign, checkHedgeAliases, checkNetwork, requireApprovedAgent, verificationGap } from './verifyTestnet.js';
 
 const USAGE = 'Usage: osprey run | watch | guard | verify-testnet [--probe COIN | --close-probe COIN] | soak-report [--out FILE] | ' +
-  'shadow | shadow-report [--date D | --from D --to D] [--dir DIR] [--out FILE] | shadow-check [--out FILE]';
+  'shadow | shadow-report [--date D | --from D --to D] [--dir DIR] [--out FILE] | shadow-week [--dir DIR] | shadow-check [--out FILE]';
 
 /** Account and agent key for venue-backed modes. The key is read once and removed from the environment. */
 async function venueCredentials() {
@@ -97,6 +97,7 @@ export async function main(args: string[]) {
   if (command === '--help') { console.log(USAGE); return; }
   if (command === 'soak-report') return soakReportCommand(extra);
   if (command === 'shadow-report') { shadowReportCommand(extra); return; }
+  if (command === 'shadow-week') { shadowWeekCommand(extra); return; }
   if (command === 'shadow-check') { await shadowCheckCommand(extra); return; }
   if (command === 'shadow') { if (extra.length) throw new Error(USAGE); await shadowRunCommand(); return; }
   if (!['run', 'watch', 'guard', 'testnet-guard', 'verify-testnet'].includes(command) || (extra.length && command !== 'verify-testnet'))
@@ -129,9 +130,17 @@ export async function main(args: string[]) {
   const webhook = process.env.OSPREY_WEBHOOK_URL ? new URL(process.env.OSPREY_WEBHOOK_URL) : null;
   const path = resolve(process.env.OSPREY_STATE ?? `.osprey/${mode}.sqlite`);
   if (isGuard && !existsSync(path)) throw new Error(`Start the ${mode} runner first`);
-  const guard = isGuard
-    ? await (await import('./testnetGuard.js')).testnetGuard(process.env.OSPREY_AGENT_PRIVATE_KEY, process.env.OSPREY_ACCOUNT_ADDRESS, mode as 'testnet' | 'live') : null;
-  if (guard) delete process.env.OSPREY_AGENT_PRIVATE_KEY;
+  let guard = null;
+  let venue: LiveVenue | undefined;
+  if (isGuard) {
+    const key = process.env.OSPREY_AGENT_PRIVATE_KEY;
+    delete process.env.OSPREY_AGENT_PRIVATE_KEY;
+    guard = await (await import('./testnetGuard.js')).testnetGuard(key, process.env.OSPREY_ACCOUNT_ADDRESS, mode as 'testnet' | 'live');
+  } else if (mode === 'live') {
+    const { account, signer, agent } = await venueCredentials();
+    await requireApprovedAgent(account, agent);
+    venue = liveVenue(account, signer, caps);
+  }
   const hours = Number(process.env.OSPREY_OUTAGE_HOURS ?? 24);
   if (!Number.isInteger(hours) || hours < 1 || hours > 360) throw new Error('OSPREY_OUTAGE_HOURS must be 1..360');
   mkdirSync(dirname(path), { recursive: true });
@@ -149,15 +158,11 @@ export async function main(args: string[]) {
     return;
   }
   // Venue-backed: refuse to start until the venue facts are verified for this account.
-  let venue: LiveVenue | undefined;
   if (mode === 'testnet' && !isGuard) {
     const { account, signer } = await venueCredentials();
     const gap = verificationGap(runner.verifications(VERIFY_NETWORK), account);
     if (gap) { runner.db.close(); throw new Error('Testnet runner refused: ' + gap); }
     venue = liveVenue(account, signer);
-  } else if (mode === 'live' && !isGuard) {
-    const { account, signer } = await venueCredentials();
-    venue = liveVenue(account, signer, caps);
   }
   const outage = new OutageCache(hours);
   let watching: Promise<void> | undefined;

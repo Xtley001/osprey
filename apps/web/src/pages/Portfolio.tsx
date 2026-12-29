@@ -5,7 +5,6 @@ import { useEquityCurveStore } from '../store/equityCurveStore';
 import { formatUSD, formatRateRaw, formatDuration, formatPct } from '@osprey/engine';
 import { AlertTriangle, TrendingUp, ExternalLink } from 'lucide-react';
 import { toast } from '../components/shared/Toast';
-import { useBreakpoint } from '../hooks/useBreakpoint';
 import { Card, Stat, Button, Badge, PageHeader } from '../components/ui';
 
 // ── Equity curve chart ────────────────────────────────────────────────────────
@@ -81,7 +80,6 @@ const Portfolio: React.FC = () => {
 
   const [confirmClose, setConfirmClose] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const { isMobile } = useBreakpoint();
 
   const openFunding   = positions.reduce((s, p) => s + p.fundingEarned, 0);
   const openFees      = positions.reduce((s, p) => s + p.feesPaid, 0);
@@ -94,7 +92,7 @@ const Portfolio: React.FC = () => {
     ? (trades.filter(t => t.net > 0).length / trades.length) * 100
     : 0;
 
-  // Fee efficiency — CALC_AUDIT.md §2.5
+  // Fee efficiency
   const feeEfficiency = totalFees > 0 ? totalFunding / totalFees : 0;
 
   // Best/worst pair this month
@@ -165,7 +163,7 @@ const Portfolio: React.FC = () => {
         </>}
       />
 
-      {/* Equity curve (Phase 2) */}
+      {/* Equity curve */}
       <EquityCurveChart />
 
       {/* Summary cards */}

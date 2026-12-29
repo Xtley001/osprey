@@ -1,6 +1,6 @@
 import { buildAgentSigner, HL_IS_TESTNET, scheduleCancel } from '@osprey/engine';
 import type { Runner } from './runner.js';
-import { checkAgent } from './verifyTestnet.js';
+import { requireApprovedAgent } from './verifyTestnet.js';
 
 export const TESTNET = 'https://api.hyperliquid-testnet.xyz';
 
@@ -12,15 +12,14 @@ export const TESTNET = 'https://api.hyperliquid-testnet.xyz';
  * scheduleCancel applies to the account that approved the signing agent. The
  * guard therefore checks, once at start, that its agent is approved by
  * OSPREY_ACCOUNT_ADDRESS, and on every tick that the runner's state file
- * trades that same account in testnet mode.
+ * trades that same account in the selected mode.
  */
 export async function testnetGuard(key: string | undefined, account: string | undefined, mode: 'testnet' | 'live' = 'testnet') {
   if (!key) throw new Error('guard requires OSPREY_AGENT_PRIVATE_KEY');
   if (!account) throw new Error('guard requires OSPREY_ACCOUNT_ADDRESS');
   if (HL_IS_TESTNET !== (mode === 'testnet')) throw new Error(`guard for ${mode} is pointed at the wrong network`);
   const signer = await buildAgentSigner(key);
-  const agent = await checkAgent(account, await signer.getAddress());
-  if (!agent.ok) throw new Error(`Agent ${agent.detail.agent} is not approved by ${account}`);
+  await requireApprovedAgent(account, await signer.getAddress());
   let scheduled = 0;
   return async (runner: Runner, now: number, timeout: number) => {
     const status = runner.status();

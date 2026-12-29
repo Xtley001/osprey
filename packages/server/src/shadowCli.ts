@@ -2,9 +2,9 @@
  * `osprey shadow-report` and `osprey shadow-check` (PLAN L8.3, L8.4).
  * Neither needs keys or the network.
  */
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { Shadow, buildReport, formatReport, readShadowFile, type ShadowLine } from '@osprey/engine/src/shadow';
+import { Shadow, buildReport, formatReport, readShadowFile, CYCLES_PER_DAY, MIN_COVERAGE, type ShadowLine, type ShadowReport } from '@osprey/engine/src/shadow';
 import { formatViolations } from '@osprey/engine/src/testing';
 import { runAllScenarios } from './shadowScenarios.js';
 
@@ -14,6 +14,41 @@ export const SHADOW_REPORT_USAGE = 'Usage: osprey shadow-report [--date YYYY-MM-
 /** Where records live: OSPREY_SHADOW_DIR, else <dir of OSPREY_STATE>/shadow. */
 export function shadowDir(env: Record<string, string | undefined>) {
   return resolve(env.OSPREY_SHADOW_DIR ?? join(dirname(resolve(env.OSPREY_STATE ?? '.osprey/paper.sqlite')), 'shadow'));
+}
+
+/** Check each completed UTC day independently. Excess cycles cannot offset an outage. */
+export function shadowWeek(dir: string, now = Date.now()) {
+  const days = Array.from({ length: 7 }, (_, i) =>
+    new Date(now - (7 - i) * 86_400_000).toISOString().slice(0, 10));
+  const checks = days.map(day => {
+    const path = join(dir, 'reports', day + '.json');
+    if (!existsSync(path)) return { day, clean: false, detail: 'missing report' };
+    try {
+      const r: ShadowReport = JSON.parse(readFileSync(path, 'utf8'));
+      if (r.kind !== 'osprey-shadow-report' || r.version !== 1 ||
+          !Array.isArray(r.days) || r.days.length !== 1 || r.days[0] !== day ||
+          r.expectedCycles !== CYCLES_PER_DAY || !Number.isSafeInteger(r.cycles) || r.cycles < 0 ||
+          r.coverage !== r.cycles / CYCLES_PER_DAY || !Array.isArray(r.reasons) || !r.totals)
+        return { day, clean: false, detail: 'invalid or misdated report' };
+      const clean = r.clean === true && r.reasons.length === 0 && r.coverage >= MIN_COVERAGE &&
+        r.totals.UNEXPLAINED === 0 && r.totals['unit/interval'] === 0 &&
+        Number.isSafeInteger(r.totals.compared) && r.totals.compared > 0;
+      return { day, clean, detail: r.reasons.join(', ') || (clean ? 'clean' : 'failed report checks') };
+    } catch {
+      return { day, clean: false, detail: 'unreadable report' };
+    }
+  });
+  const streak = checks.reduce((n, check) => check.clean ? n + 1 : 0, 0);
+  return { checks, streak, ready: streak === 7 };
+}
+
+export function shadowWeekCommand(args: string[]) {
+  if (args.length && (args.length !== 2 || args[0] !== '--dir' || !args[1]))
+    throw new Error('Usage: osprey shadow-week [--dir DIR]');
+  const result = shadowWeek(args[1] ?? shadowDir(process.env));
+  for (const check of result.checks) console.log(check.day, check.detail);
+  console.log(`Consecutive clean UTC days: ${result.streak}/7`);
+  if (!result.ready) process.exitCode = 1;
 }
 
 function daysBetween(from: string, to: string) {

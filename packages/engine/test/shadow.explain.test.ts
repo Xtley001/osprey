@@ -29,6 +29,9 @@ describe('registered explanations, on real fundingkit output', () => {
       perps: [{ name: 'ETH', szi: -1, mark: 2000, maxLeverage: 20 }] } }), 'margin.guard');
     expect(r.match).toBe(false);
     expect(r.new.maintenance).toBe(50);
+    expect(classify(r).category).toBe('UNEXPLAINED');
+    // Only records from before P1-12 lack a declared buffer basis.
+    delete r.inputs.bufferBasis;
     expect(classify(r)).toMatchObject({ category: 'formula difference', explanation: { id: 'paper-initial-margin-buffer' } });
   });
 

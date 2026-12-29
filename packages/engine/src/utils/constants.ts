@@ -17,7 +17,7 @@ function readEnv(key: string): string | undefined {
   return viteEnv[key] ?? (typeof process !== 'undefined' ? process.env[key] : undefined);
 }
 
-// P0-11: Testnet switching. When VITE_ENABLE_TESTNET=true both REST and WS
+// Testnet switching. When VITE_ENABLE_TESTNET=true both REST and WS
 // base URLs redirect to HL testnet. All consumers import these constants so the
 // switch is global — no per-file hostname literals needed.
 export const ENABLE_TESTNET = readEnv('VITE_ENABLE_TESTNET') === 'true';

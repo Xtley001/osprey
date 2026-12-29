@@ -1,17 +1,6 @@
-/**
- * useStartupReconciliation — Phase 5.2 / P0-06 / ST-05
- *
- * After rehydration and once wallet.connected + wallet.address is available,
- * reconciles local positionStore state with the live HL account:
- *
- *   MATCH:        update fundingEarned + entryPrice from live HL data
- *   ORPHAN-ON-HL: adopt unknown HL positions into tracking (with a warning)
- *   ORPHAN-LOCAL: close locally-tracked positions that no longer exist on HL
- *
- * Mounted once in App.tsx / AppShell via:
- *   useStartupReconciliation();
+/** Reconcile persisted positions after a wallet connects. Adopt unknown
+ * perps and mark missing ones UNHEDGED for next-cycle cleanup.
  */
-
 import { useEffect, useRef } from 'react';
 import { useAppStore }      from '../store/appStore';
 import { usePositionStore } from '../store/positionStore';
@@ -22,7 +11,7 @@ import { toast }             from '../components/shared/Toast';
 export async function reconcileWithVenue(address: string): Promise<void> {
   try {
     const acct = await fetchAccountState(address);
-    if (!acct) return;
+    if (!acct) throw new Error('Account state unavailable');
 
     const localPositions = usePositionStore.getState().positions;
     const hlPositions    = acct.positions ?? [];
@@ -46,18 +35,17 @@ export async function reconcileWithVenue(address: string): Promise<void> {
       } else {
         // ORPHAN-ON-HL — adopt into tracking with a user-visible warning
         const notional = Math.abs(szi) * entryPx;
-        console.warn(`[Reconcile] Adopting unmanaged HL position: ${coin} (sz=${szi}, entryPx=${entryPx})`);
         toast.warning(
           `Unmanaged position detected: ${coin} $${notional.toFixed(0)} — adopted into tracking. Entry time unknown.`
         );
         usePositionStore.getState().openPosition({
           symbol:       coin,
-          entryTime:    Date.now(),   // real entry time unknown — logged above
+          entryTime:    Date.now(),   // real entry time unknown
           entryPrice:   isFinite(entryPx) ? entryPx : 0,
           entryRate:    0,            // unknown
           notional:     notional,
           fundingEarned: isFinite(cumFunding) ? cumFunding : 0,
-          feesPaid:     0,            // unknown — logged
+          feesPaid:     0,            // unknown
           currentPrice: isFinite(entryPx) ? entryPx : 0,
           currentRate:  0,
           hedgeDrift:   0,
@@ -78,7 +66,6 @@ export async function reconcileWithVenue(address: string): Promise<void> {
 
     const orphanedLocal = localPositions.filter(p => !hlCoins.has(p.symbol));
     for (const local of orphanedLocal) {
-      console.warn(`[Reconcile] Perp for ${local.symbol} not found on HL — marking UNHEDGED for cleanup`);
       usePositionStore.getState().updatePosition(local.id, { status: 'UNHEDGED' });
     }
     if (orphanedLocal.length > 0) {
@@ -86,8 +73,8 @@ export async function reconcileWithVenue(address: string): Promise<void> {
         `${orphanedLocal.length} position(s) have no perp on HL; any leftover spot hedge will be sold on the next cycle.`
       );
     }
-  } catch (err) {
-    console.error('[Reconcile] Startup reconciliation failed:', err);
+  } catch {
+    toast.error('Could not verify positions at startup. Check your account before trading.');
   }
 }
 

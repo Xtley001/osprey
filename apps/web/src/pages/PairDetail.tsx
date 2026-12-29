@@ -154,16 +154,16 @@ const PairDetail: React.FC = () => {
     : null;
 
   const currentRate  = pair?.currentRate ?? 0;
-  const sparkline7d  = pair?.sparkline7d ?? [];
+  const sparkline7d  = pair?.sparkline7d;
 
   const avg24h       = history.slice(-24).reduce((s, e) => s + e.rate, 0) / Math.max(history.slice(-24).length, 1);
   const avg7d        = history.reduce((s, e) => s + e.rate, 0) / Math.max(history.length, 1);
   const signal       = computeSignal(currentRate, history, DEFAULT_STRATEGY.entryRateThreshold, DEFAULT_STRATEGY.exitRateThreshold);
   const breakEvenHrs = currentRate > 0 ? computeBreakEvenHours(currentRate, liveFees) : null;
 
-  // Rate percentile from live 7d sparkline — CALC_AUDIT.md §3.3
+  // Rate percentile from live 7d sparkline
   const pctile = useMemo(() => {
-    if (sparkline7d.length < 10) return null;
+    if (!sparkline7d || sparkline7d.length < 10) return null;
     const sorted = [...sparkline7d].sort((a, b) => a - b);
     const pos = sorted.findIndex(r => r >= currentRate);
     return Math.round((pos / sorted.length) * 100);
@@ -209,7 +209,7 @@ const PairDetail: React.FC = () => {
         <SignalBadge label={signal.label} reason={signal.reason} />
       </div>
 
-      {/* Intelligence stats (Phase 2/3) */}
+      {/* Intelligence stats */}
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: 'var(--sp-3)', marginBottom: 'var(--sp-4)' }}>
         <Stat
           label="7d Rate Percentile" size={20}
@@ -283,7 +283,7 @@ const PairDetail: React.FC = () => {
         <Stat label="Signal Conf."  value={`${signal.confidence}%`} />
       </div>
 
-      {/* Entry CTA — primary, full width, bottom (Phase 2/3) */}
+      {/* Entry CTA — primary, full width, bottom */}
       <div style={{ marginTop: 'var(--sp-6)', paddingTop: 'var(--sp-4)', borderTop: '1px solid var(--c-700)' }}>
         {showEntry && pair && <EntryModal pair={pair} onClose={() => setShowEntry(false)} />}
         <button

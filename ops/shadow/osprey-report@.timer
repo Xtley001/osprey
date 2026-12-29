@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate daily Osprey reports %i
+
+[Timer]
+OnCalendar=*-*-* 00:10:00 UTC
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
